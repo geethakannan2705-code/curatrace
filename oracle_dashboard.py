@@ -1,0 +1,1073 @@
+# ================================================================
+#  ORACLE DASHBOARD - opens in your web browser
+#  Start it from the ORACLE menu (option 8), or in Command Prompt:
+#      cd C:\ORACLE
+#      py -m streamlit run oracle_dashboard.py
+#  Needs:  pip install streamlit plotly
+#  It only READS what oracle.py has saved. Run oracle.py option 5 first.
+# ================================================================
+
+import os
+import sqlite3
+import time
+
+import numpy as np
+import pandas as pd
+import plotly.graph_objects as go
+import streamlit as st
+from scipy import stats
+
+from statsmodels.stats.multitest import multipletests
+
+import oracle as o
+
+BLUE, ORANGE, GREY = "#257de0", "#f47230", "#c2c2c2"     # districts, Tamil Nadu, faded
+GOOD, BAD = "#0aac23", "#dc3c3d"                          # validated, failed (always with a label)
+SERIES = {"A": "#257de0", "D": "#f47230", "B": "#00b894", "C": "#f2a600"}  # race lines, fixed order
+INK, INK2, GRID = "#191919", "#666666", "#e7e7e7"
+
+st.set_page_config(page_title=f"{o.NAME} - public health discovery", page_icon="🔎", layout="wide")
+
+st.markdown("""
+<style>
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap');
+html, body, [class*="css"], .stMarkdown, .stText, button, input, select, textarea
+  { font-family: 'Inter', 'Segoe UI', sans-serif; }
+.block-container { padding-top: 1.4rem; max-width: 1350px; }
+.hero { background: linear-gradient(120deg, #0b2f6b 0%, #1b64be 55%, #0e8f7a 100%);
+        border-radius: 18px; padding: 26px 32px; color: white; margin-bottom: 18px;
+        box-shadow: 0 6px 24px rgba(11,47,107,.18); }
+.hero h1 { color: white; font-size: 2.3rem; font-weight: 800; margin: 0; letter-spacing: -.5px; }
+.hero p { color: #dce9fb; margin: 6px 0 14px; font-size: 1.02rem; }
+.chip { display: inline-block; background: rgba(255,255,255,.14); border: 1px solid rgba(255,255,255,.28);
+        border-radius: 999px; padding: 4px 13px; margin: 0 6px 6px 0; font-size: .86rem; color: white; }
+.chip b { font-weight: 700; }
+.page-head { margin: 4px 0 14px; }
+.page-head h2 { font-size: 1.55rem; font-weight: 750; margin: 0; color: #13233f; }
+.page-head p { color: #5b6577; margin: 4px 0 0; font-size: 1rem; }
+[data-testid="stMetric"] { background: white; border: 1px solid #e6eaf0; border-radius: 14px;
+        padding: 14px 18px; box-shadow: 0 1px 3px rgba(16,24,40,.06); }
+[data-testid="stMetricLabel"] p { color: #5b6577; font-weight: 600; font-size: .9rem; }
+[data-testid="stMetricValue"] { color: #13233f; font-weight: 750; }
+[data-testid="stPlotlyChart"] { background: white; border: 1px solid #e6eaf0; border-radius: 14px;
+        padding: 6px 8px; box-shadow: 0 1px 3px rgba(16,24,40,.05); }
+[data-testid="stSidebar"] { background: #f4f7fb; }
+[data-testid="stSidebarNav"] span { font-weight: 500; }
+/* colourful accents on number cards, a different colour per column */
+[data-testid="stColumn"]:nth-child(6n+1) [data-testid="stMetric"] { border-top: 5px solid #257de0; }
+[data-testid="stColumn"]:nth-child(6n+2) [data-testid="stMetric"] { border-top: 5px solid #f47230; }
+[data-testid="stColumn"]:nth-child(6n+3) [data-testid="stMetric"] { border-top: 5px solid #00b894; }
+[data-testid="stColumn"]:nth-child(6n+4) [data-testid="stMetric"] { border-top: 5px solid #f2a600; }
+[data-testid="stColumn"]:nth-child(6n+5) [data-testid="stMetric"] { border-top: 5px solid #e24d8b; }
+[data-testid="stColumn"]:nth-child(6n+6) [data-testid="stMetric"] { border-top: 5px solid #008a17; }
+.banner { border-radius: 16px; padding: 18px 22px; margin: 2px 0 14px; border-left: 7px solid var(--c);
+          background: linear-gradient(100deg, var(--bg) 0%, #ffffff 85%); }
+.banner .sec { text-transform: uppercase; letter-spacing: 1.2px; font-size: .74rem; font-weight: 700; color: var(--c); }
+.banner h2 { font-size: 1.65rem; font-weight: 800; margin: 2px 0 4px; color: #13233f; }
+.banner p { color: #3d4859; margin: 0; font-size: 1.02rem; }
+.howto { background: #fffaf0; border: 1px dashed #f2a600; border-radius: 12px; padding: 10px 16px;
+         margin: 0 0 14px; color: #3d3320; font-size: .95rem; }
+.howto b { color: #9a6500; }
+.takeaway { background: linear-gradient(100deg, #e9fbf5 0%, #ffffff 90%); border-left: 6px solid #00b894;
+            border-radius: 12px; padding: 12px 18px; margin: 8px 0 14px; font-size: 1.05rem; color: #10342b; }
+.kpi { border-radius: 16px; padding: 16px 18px; color: white; height: 100%;
+       box-shadow: 0 4px 14px rgba(16,24,40,.12); }
+.kpi .ic { font-size: 1.5rem; }
+.kpi .v { font-size: 2.1rem; font-weight: 800; line-height: 1.1; margin-top: 4px; }
+.kpi .l { font-weight: 700; font-size: .95rem; margin-top: 2px; }
+.kpi .s { font-size: .82rem; opacity: .9; margin-top: 4px; }
+.steps { display: flex; gap: 10px; flex-wrap: wrap; margin: 6px 0 16px; }
+.kpi { margin-bottom: 10px; }
+.step { flex: 1 1 130px; background: white; border: 1px solid #e6eaf0; border-radius: 14px; padding: 12px;
+        text-align: center; box-shadow: 0 1px 3px rgba(16,24,40,.06); }
+.step .n { width: 34px; height: 34px; border-radius: 50%; color: white; font-weight: 800; display: inline-flex;
+           align-items: center; justify-content: center; margin-bottom: 6px; }
+.step .t { font-weight: 700; color: #13233f; font-size: .92rem; }
+.step .d { color: #5b6577; font-size: .8rem; margin-top: 2px; }
+.sentence { font-size: 1.12rem; font-weight: 600; color: #13233f; background: #f4f7fb; border-radius: 12px;
+            padding: 12px 16px; margin-bottom: 10px; }
+.meter { height: 12px; border-radius: 999px; background: #e9edf3; overflow: hidden; margin: 4px 0 2px; }
+.meter > div { height: 100%; border-radius: 999px; }
+.note { background: #eef5ff; border-left: 4px solid #257de0; border-radius: 8px; padding: 10px 14px;
+        color: #13233f; font-size: .95rem; margin: 6px 0 12px; }
+</style>
+""", unsafe_allow_html=True)
+
+
+# ---------------- loading (cached, so the page stays fast) ----------------
+@st.cache_data
+def load():
+    data, indicators, topic = o.load_all()
+    con = sqlite3.connect(o.DB)
+    mem = pd.read_sql("SELECT * FROM experiments WHERE dataset = ?", con, params=(o.DATASET,))
+    try:
+        dev = pd.read_sql("SELECT * FROM development_check", con)
+        notes = pd.read_sql("SELECT * FROM failure_notes", con)
+    except Exception:
+        dev, notes = pd.DataFrame(), pd.DataFrame(columns=["id", "note"])
+    con.close()
+    abc = pd.read_csv(o.ABC_CSV) if os.path.exists(o.ABC_CSV) else pd.DataFrame()
+    return data, indicators, topic, mem, dev, notes, abc
+
+
+def short(name, n=60):
+    return name if len(name) <= n else name[: n - 1] + "…"
+
+
+@st.cache_data
+def pair_stats():
+    """Every testable pair: correlation in the discovery states and the hidden
+    states (same 70/30 split as the research sessions). Worked out once."""
+    data, indicators, topic = o.load_all()
+    disc, hold = o.split_states(data, [0.7, 0.3])
+    rows = []
+    for x, y in o.combinations(indicators, 2):
+        if o.is_obvious(x, y, topic):
+            continue
+        a = disc[[x, y]].dropna()
+        if len(a) < 100:
+            continue
+        b = hold[[x, y]].dropna()
+        rd, pd_ = stats.spearmanr(a[x], a[y])
+        rh, ph = stats.spearmanr(b[x], b[y]) if len(b) >= 3 else (0.0, 1.0)
+        rows.append((x, y, float(rd), float(pd_), len(a), float(rh), float(ph), len(b)))
+    return pd.DataFrame(rows, columns=["x", "y", "rho_d", "p_d", "n_d", "rho_h", "p_h", "n_h"])
+
+
+@st.cache_resource
+def race_setup():
+    return o.experiment_setup()
+
+
+def card_id(i):
+    return f"{o.PREFIX}-{int(i):04d}"
+
+
+def style(fig, height=420):
+    fig.update_layout(height=height, plot_bgcolor="white", paper_bgcolor="white",
+                      font=dict(color=INK, size=13, family="Inter, Segoe UI, sans-serif"),
+                      title_font=dict(size=16, color="#13233f"),
+                      margin=dict(l=10, r=10, t=50, b=10), bargap=0.25,
+                      hoverlabel=dict(bgcolor="white", font_color=INK, bordercolor=GRID))
+    fig.update_traces(selector=dict(type="bar"), marker_cornerradius=4)
+    leg = fig.layout.legend
+    if fig.layout.showlegend is not False and (leg.y is None or leg.y >= 0):
+        fig.update_layout(legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0,
+                                      bgcolor="rgba(0,0,0,0)"),
+                          title=dict(y=0.985, yanchor="top"), margin=dict(t=88))
+    fig.update_xaxes(gridcolor=GRID, linecolor=GREY, zeroline=False, title_font_color=INK2)
+    fig.update_yaxes(gridcolor=GRID, linecolor=GREY, zeroline=False, title_font_color=INK2)
+    return fig
+
+
+def scatter(data, x, y, highlight=None):
+    """One dot per district; Tamil Nadu in orange; one chosen district ringed."""
+    t = data[["State", "District", x, y]].dropna()
+    fig = go.Figure()
+    for is_tn, colour, label in [(False, BLUE, "Other districts"), (True, ORANGE, "Tamil Nadu")]:
+        g = t[(t["State"] == "Tamil Nadu") == is_tn]
+        fig.add_trace(go.Scatter(
+            x=g[x], y=g[y], mode="markers", name=f"{label} ({len(g)})",
+            marker=dict(color=colour, size=9 if is_tn else 7, opacity=0.95 if is_tn else 0.55,
+                        line=dict(color="white", width=1)),
+            customdata=g[["District", "State"]],
+            hovertemplate="<b>%{customdata[0]}</b>, %{customdata[1]}<br>"
+                          "x: %{x}<br>y: %{y}<extra></extra>"))
+    if highlight:
+        state, district = highlight
+        h = t[(t["State"] == state) & (t["District"] == district)]
+        if len(h):
+            fig.add_trace(go.Scatter(
+                x=h[x], y=h[y], mode="markers+text", name=district, text=[district],
+                textposition="top center", textfont=dict(color=INK, size=13),
+                marker=dict(color="rgba(0,0,0,0)", size=18, line=dict(color=INK, width=2.5)),
+                hovertemplate=f"<b>{district}</b>, {state}<br>x: %{{x}}<br>y: %{{y}}<extra></extra>"))
+    fig.update_layout(xaxis_title=short(x, 80), yaxis_title=short(y, 50),
+                      legend=dict(orientation="h", y=1.08, x=0))
+    return style(fig, 460)
+
+
+if not os.path.exists(o.DB):
+    st.error("No memory found yet. Run oracle.py and choose option 5 first.")
+    st.stop()
+
+data, indicators, topic, mem, dev, notes, abc = load()
+tested = mem[mem["p_disc"].notna()]
+validated = mem[mem["label"] == "Validated"]
+failed = mem[mem["reason"].str.startswith("failed", na=False)]
+n_survive = int((dev["verdict"] == "Survives development check").sum()) if not dev.empty else None
+
+def hero():
+    st.markdown(f"""
+<div class="hero">
+  <h1>🔎 {o.NAME}</h1>
+  <p>An autonomous engine that asks its own questions about India's health data, tests them
+  honestly, checks them on states it has never seen, and remembers its mistakes.</p>
+  <span class="chip"><b>{len(mem):,}</b> links tested</span>
+  <span class="chip"><b>{len(validated):,}</b> validated</span>
+  <span class="chip"><b>{n_survive if n_survive is not None else "-"}</b> survive the wealth check</span>
+  <span class="chip"><b>{len(failed)}</b> failures explained</span>
+  <span class="chip">NFHS-5 · 707 districts · 2019-21</span>
+  <span class="chip">Associations, never causes</span>
+</div>""", unsafe_allow_html=True)
+
+
+SECTIONS = {  # page title -> (section, colour, light background)
+    "Discoveries": ("#1b64be", "#e8f1fd"), "Live lab": ("#d6457f", "#fde9f1"),
+    "Health atlas": ("#00a888", "#e3f8f3"), "Memory and proof": ("#e76624", "#fdeee6")}
+PAGE_SECTION = {"Overview": "Discoveries", "Explore a finding": "Discoveries", "Real surprises": "Discoveries",
+                "Failures explained": "Discoveries", "Test any pair": "Live lab", "What if?": "Live lab",
+                "Health issues": "Health atlas", "Women and men": "Health atlas", "Age groups": "Health atlas",
+                "Tamil Nadu explorer": "Health atlas", "What memory learned": "Memory and proof",
+                "Does memory help?": "Memory and proof"}
+HOW_TO_READ = {
+    "Overview": "Each bar is one stage of checking. ORACLE starts with every possible pair of health "
+                "numbers and keeps only the links that pass every test.",
+    "Explore a finding": "Each dot is one district. If the dots slope <b>up</b>, both numbers rise together; "
+                         "if they slope <b>down</b>, one rises as the other falls. Orange dots = Tamil Nadu.",
+    "Real surprises": "<b>Grey dot</b> = how strong the link was. <b>Blue dot</b> = how strong it still is after "
+                      "removing the effect of wealth and schooling. A blue dot far to the right = a real surprise.",
+    "Failures explained": "<b>Green bars</b> = states where the link went the same way. <b>Red bars</b> = states "
+                          "where it reversed. Many red bars mean the link was only true in some regions.",
+    "Test any pair": "Pick two numbers and press <b>Run the test</b>. Watch each check happen. "
+                     "The verdict uses exactly the same rules as ORACLE's research sessions.",
+    "What if?": "Move a slider. If the share that held up stays high, our findings do not depend on one "
+                "lucky setting.",
+    "Health issues": "<b>Blue dot</b> = India's typical district. <b>Orange diamond</b> = the state you chose. "
+                     "The bar chart below ranks every state; your state is orange.",
+    "Women and men": "<b>Orange</b> = women, <b>blue</b> = men. The longer the grey line between them, "
+                     "the bigger the gap.",
+    "Age groups": "Compare the <b>blue</b> (India) and <b>orange</b> (your state) bars at each age. "
+                  "In the cards below, <b>green</b> means better than India and <b>red</b> means worse.",
+    "Tamil Nadu explorer": "Each bar shows how far the district is from districts that are similar to it in "
+                           "development. Orange = above them, blue = below them.",
+    "What memory learned": "Longer bar = that kind of idea held up more often. This is what ORACLE "
+                           "learns and uses to choose its next ideas.",
+    "Does memory help?": "Taller bars on the left chart are better. Shorter bars on the right chart are better. "
+                         "Press <b>Start the race</b> to watch the versions compete live.",
+}
+
+
+def head(title, text):
+    name = title.split(" ", 1)[1] if " " in title else title
+    key = next((k for k in PAGE_SECTION if name.startswith(k)), None)
+    sec = PAGE_SECTION.get(key, "Discoveries")
+    colour, light = SECTIONS[sec]
+    if key != "Overview":                     # the home page already has the big banner
+        st.markdown(f'<div class="banner" style="--c:{colour};--bg:{light}"><div class="sec">{sec}</div>'
+                    f'<h2>{title}</h2><p>{text}</p></div>', unsafe_allow_html=True)
+    if key in HOW_TO_READ:
+        st.markdown(f'<div class="howto">💡 <b>How to read this:</b> {HOW_TO_READ[key]}</div>',
+                    unsafe_allow_html=True)
+
+
+def takeaway(text):
+    st.markdown(f'<div class="takeaway">✨ <b>Key takeaway:</b> {text}</div>', unsafe_allow_html=True)
+
+
+def strength_word(rho):
+    a = abs(rho)
+    return "very strong" if a >= 0.7 else "strong" if a >= 0.5 else "moderate" if a >= 0.3 else "weak"
+
+
+def plain(x, y, rho):
+    """A finding as an everyday sentence."""
+    way = "also have more" if rho > 0 else "tend to have less"
+    x, y = (v.replace(" (%)", "").replace("(%)", "") for v in (x, y))
+    return (f"Districts with more <i>{short(x, 70).lower()}</i> {way} "
+            f"<i>{short(y, 70).lower()}</i> — a <b>{strength_word(rho)}</b> link.")
+
+
+def meter(rho, colour):
+    return (f'<div class="meter"><div style="width:{min(abs(rho), 1) * 100:.0f}%;background:{colour}"></div></div>'
+            f'<div style="font-size:.8rem;color:#5b6577">Link strength {abs(rho):.2f} of 1 '
+            f'({strength_word(rho)})</div>')
+
+
+def kpi_row(items):
+    cols = st.columns(len(items))
+    for col_, (icon, value, label, sub, colour) in zip(cols, items):
+        col_.markdown(f'<div class="kpi" style="background:linear-gradient(135deg,{colour} 0%,{colour}cc 100%)">'
+                      f'<div class="ic">{icon}</div><div class="v">{value}</div><div class="l">{label}</div>'
+                      f'<div class="s">{sub}</div></div>', unsafe_allow_html=True)
+
+
+district_names = sorted(f"{d} ({s_})" for s_, d in zip(data["State"], data["District"]))
+
+
+def pick_district(label, key):
+    chosen = st.selectbox(label, ["(none)"] + district_names, key=key)
+    if chosen == "(none)":
+        return None
+    district, state = chosen[:-1].rsplit(" (", 1)
+    return state, district
+
+# ---------------- 1. OVERVIEW ----------------
+def page_overview():
+    hero()
+    head('📊 Overview', 'How thousands of possible links narrow down to a few trustworthy findings.')
+    kpi_row([("🔍", f"{len(mem):,}", "Links tested", "every possible pair of health numbers", "#1b64be"),
+             ("🎯", f"{(mem['label'].isin(['Supported', 'Validated'])).sum():,}", "Passed first checks",
+              "not luck, and strong enough", "#7a5af8"),
+             ("✅", f"{len(validated):,}", "Validated", "held on states ORACLE never saw", "#00a888"),
+             ("💡", "-" if n_survive is None else f"{n_survive:,}", "Real surprises",
+              "still there after removing wealth", "#e76624"),
+             ("🕵️", f"{len(failed):,}", "Failures explained", "kept on record, never hidden", "#d6457f")])
+    st.markdown("#### ⚙️ How ORACLE works")
+    steps_html = "".join(
+        f'<div class="step"><div class="n" style="background:{c_}">{i}</div><div class="t">{t}</div>'
+        f'<div class="d">{d}</div></div>'
+        for i, (t, d, c_) in enumerate([
+            ("Clean the data", "fix errors, drop fake zeros", "#1b64be"),
+            ("Ask a question", "pick two health numbers", "#7a5af8"),
+            ("Test it", "how strongly do they move together?", "#d6457f"),
+            ("Luck check", "remove chance findings", "#e76624"),
+            ("Surprise test", "re-check on hidden states", "#f2a600"),
+            ("Wealth check", "is it just richer districts?", "#00a888"),
+            ("Remember", "learn what works, try again", "#008a17")], 1))
+    st.markdown(f'<div class="steps">{steps_html}</div>', unsafe_allow_html=True)
+
+    steps = [("All pairs ORACLE could test", len(mem)),
+             ("Not obvious, enough data", len(tested)),
+             ("Passed the luck check (BH)", int((tested["p_disc_adj"] < 0.05).sum())),
+             ("…and at least moderate (|rho| ≥ 0.3)", int(mem["label"].isin(["Supported", "Validated"]).sum())),
+             ("…and held on hidden states", len(validated))]
+    if n_survive is not None:
+        steps.append(("…and survive the development check*", n_survive))
+    ramp = ["#b5d5f8", "#84b9f3", "#5aa1ef", "#338ced", "#1b64be", "#0f4a94"][-len(steps):]
+    fig = go.Figure(go.Bar(x=[s[1] for s in steps], y=[s[0] for s in steps], orientation="h",
+                           marker_color=ramp, text=[f"{s[1]:,}" for s in steps],
+                           textposition="outside", cliponaxis=False,
+                           hovertemplate="%{y}: %{x:,}<extra></extra>"))
+    fig.update_yaxes(autorange="reversed")
+    fig.update_xaxes(range=[0, len(mem) * 1.1])
+    fig.update_layout(title="From thousands of ideas to a few trustworthy findings", showlegend=False)
+    st.plotly_chart(style(fig, 360), width="stretch")
+    st.caption("*The development check skips links that involve the four development "
+               "indicators themselves (clean fuel, sanitation, electricity, women's schooling).")
+    if n_survive:
+        takeaway(f"Out of <b>{len(mem):,}</b> possible links, only <b>{len(validated)}</b> passed every test, "
+                 f"and <b>{n_survive}</b> remain even after removing the effect of wealth. "
+                 f"ORACLE throws away far more ideas than it keeps, which is why its findings can be trusted.")
+    st.markdown("#### 🚀 Explore")
+    tiles = st.columns(4)
+    for col_, (pg_, txt) in zip(tiles, [(P_TEST, "Test any two health numbers live"),
+                                        (P_GENDER, "Compare women and men"),
+                                        (P_AGE, "See health across age groups"),
+                                        (P_MEMORY, "Watch memory learn in a live race")]):
+        with col_.container(border=True):
+            st.page_link(pg_, label=pg_.title, icon=pg_.icon)
+            st.caption(txt)
+
+# ---------------- 2. EXPLORE A FINDING ----------------
+def page_explore():
+    head('🔬 Explore a finding', "Every validated link, with its full evidence. Tamil Nadu's 32 districts are orange.")
+    show = validated.copy()
+    if not dev.empty:
+        show = show.merge(dev[["id", "rho_partial", "rho_partial_hold", "verdict"]], on="id", how="left")
+    show["verdict"] = show.get("verdict", pd.Series(dtype=str)).fillna("Not checked")
+    choice_filter = st.radio("Show", ["All validated", "Only real surprises (survive development check)"],
+                             horizontal=True)
+    if choice_filter.startswith("Only"):
+        show = show[show["verdict"] == "Survives development check"]
+    show = show.assign(strength=show["rho_hold"].abs()).sort_values("strength", ascending=False)
+    labels = {f"{card_id(r.id)}  ·  {short(r.x, 55)}  ↔  {short(r.y, 55)}": r.id for r in show.itertuples()}
+    c1, c2 = st.columns([3, 1])
+    pick = c1.selectbox(f"Choose one of {len(labels)} findings", list(labels))
+    with c2:
+        mark = pick_district("Highlight a district", "explore_district")
+    if pick:
+        r = show[show["id"] == labels[pick]].iloc[0]
+        left, right = st.columns([3, 2])
+        left.plotly_chart(scatter(data, r["x"], r["y"], mark), width="stretch")
+        tn = data[data["State"] == "Tamil Nadu"][[r["x"], r["y"]]].dropna()
+        tn_rho = stats.spearmanr(tn[r["x"]], tn[r["y"]])[0] if len(tn) >= 10 else None
+        with right:
+            st.markdown(f"### {card_id(r['id'])}  :green-badge[VALIDATED]")
+            st.markdown(f'<div class="sentence">{plain(r["x"], r["y"], r["rho_disc"])}</div>',
+                        unsafe_allow_html=True)
+            st.markdown("**On states ORACLE learned from**" + meter(r["rho_disc"], BLUE), unsafe_allow_html=True)
+            st.markdown("**On hidden states it never saw**" + meter(r["rho_hold"], "#00a888"),
+                        unsafe_allow_html=True)
+            if pd.notna(r.get("rho_partial")):
+                st.markdown("**After removing wealth and schooling**" + meter(r["rho_partial"], "#e76624"),
+                            unsafe_allow_html=True)
+            with st.expander("Full statistics"):
+                st.markdown(f"**Hypothesis:** across districts, *{r['x']}* is associated with *{r['y']}*.")
+                st.markdown(f"**Topics:** {r['topic_x']} × {r['topic_y']}")
+                st.markdown(f"**Discovery states:** rho = {r['rho_disc']:+.2f} "
+                            f"(n = {int(r['n_disc'])}), corrected p = {r['p_disc_adj']:.1e}")
+                st.markdown(f"**Hidden states:** rho = {r['rho_hold']:+.2f} (n = {int(r['n_hold'])}), "
+                            f"p = {r['p_hold']:.1e}")
+                if pd.notna(r.get("rho_partial")):
+                    st.markdown(f"**Development check:** {r['verdict']} — rho {r['rho_disc']:+.2f} → "
+                                f"{r['rho_partial']:+.2f} with wealth and schooling held steady")
+            if tn_rho is not None:
+                st.markdown(f"**In Tamil Nadu alone:** a {strength_word(tn_rho)} link "
+                            f"({'same' if (tn_rho > 0) == (r['rho_disc'] > 0) else 'opposite'} direction, "
+                            f"rho {tn_rho:+.2f})")
+            st.info("Association, not cause. District averages do not describe individuals.")
+
+# ---------------- 3. REAL SURPRISES ----------------
+def page_surprises():
+    head('💡 Real surprises', 'Links that are still there after holding wealth and schooling steady.')
+    if dev.empty:
+        st.warning("Run oracle.py option 7 (deeper checks) to see this page.")
+    else:
+        st.markdown("Many links are simply **richer, better-educated districts doing better on "
+                    "everything**. Here ORACLE holds development steady (clean fuel, sanitation, "
+                    "electricity, women's schooling) and asks which links are **still there**.")
+        d = dev.merge(mem[["id", "x", "y"]], on="id")
+        surv = d[d["verdict"] == "Survives development check"].copy()
+        surv["kept"] = surv["rho_partial"].abs()
+        top = surv.sort_values("kept", ascending=False).head(15).iloc[::-1]
+        names = [f"{card_id(i)} · {short(a, 34)} ↔ {short(b, 34)}"
+                 for i, a, b in zip(top["id"], top["x"], top["y"])]
+        fig = go.Figure()
+        for _, (nm, a, b) in enumerate(zip(names, top["rho_disc"].abs(), top["rho_partial"].abs())):
+            fig.add_trace(go.Scatter(x=[a, b], y=[nm, nm], mode="lines",
+                                     line=dict(color=GREY, width=2), showlegend=False, hoverinfo="skip"))
+        fig.add_trace(go.Scatter(x=top["rho_disc"].abs(), y=names, mode="markers", name="Before",
+                                 marker=dict(color=GREY, size=10),
+                                 hovertemplate="Before: %{x:.2f}<extra></extra>"))
+        fig.add_trace(go.Scatter(x=top["rho_partial"].abs(), y=names, mode="markers",
+                                 name="After holding development steady",
+                                 marker=dict(color=BLUE, size=10, line=dict(color="white", width=1)),
+                                 hovertemplate="After: %{x:.2f}<extra></extra>"))
+        fig.update_layout(title="Strongest links that survive the development check",
+                          xaxis_title="Strength of link (|rho|)", legend=dict(orientation="h", y=1.08),
+                          xaxis_range=[0, top["rho_disc"].abs().max() + 0.05])
+        st.plotly_chart(style(fig, 560), width="stretch")
+        c1, c2 = st.columns(2)
+        c1.metric("Survive", f"{len(surv)} of {len(d)}")
+        c2.metric("Explained by development", f"{len(d) - len(surv)} of {len(d)}")
+        with st.expander("See every link and its verdict"):
+            st.dataframe(d.assign(ID=d["id"].map(card_id))[["ID", "x", "y", "rho_disc", "rho_partial",
+                                                             "rho_partial_hold", "verdict"]].round(2),
+                         width="stretch", hide_index=True)
+
+# ---------------- 4. FAILURES EXPLAINED ----------------
+def page_failures():
+    head('🕵️ Failures explained', "Links that failed the surprise test, and ORACLE's own explanation of why.")
+    st.markdown("These links looked real in the discovery states but **failed the surprise test** "
+                "on hidden states. ORACLE keeps every failure and explains it.")
+    f = failed.merge(notes, on="id", how="left")
+    f["note"] = f["note"].fillna("Run option 7 for an explanation.")
+    labels = {f"{card_id(r.id)}  ·  {short(r.x, 50)}  ↔  {short(r.y, 50)}": r.id for r in f.itertuples()}
+    water = [i for i, r in enumerate(f.itertuples()) if "drinkingwater" in r.x + r.y]
+    default = water[0] if water else 0
+    pick = st.selectbox(f"Choose one of {len(labels)} failures", list(labels), index=default)
+    if pick:
+        r = f[f["id"] == labels[pick]].iloc[0]
+        st.markdown(f"### {card_id(r['id'])}  :red-badge[FAILED VALIDATION]")
+        st.markdown(f"**Discovery states:** rho = {r['rho_disc']:+.2f} → **hidden states:** "
+                    f"rho = {r['rho_hold']:+.2f} ({r['reason']})")
+        st.markdown(f"**Why, according to ORACLE:** {r['note']}")
+        _, holdout = o.split_states(data, [0.7, 0.3])
+        rows = o.state_breakdown(holdout, r["x"], r["y"])
+        if rows:
+            sb = pd.DataFrame(rows, columns=["State", "rho", "p", "n"]).sort_values("rho")
+            same = (sb["rho"] > 0) == (r["rho_disc"] > 0)
+            fig = go.Figure(go.Bar(
+                x=sb["rho"], y=sb["State"], orientation="h",
+                marker_color=[GOOD if s else BAD for s in same],
+                text=[f"{v:+.2f}  ({'same way' if s else 'opposite'})" for v, s in zip(sb["rho"], same)],
+                textposition="outside", cliponaxis=False, customdata=sb["n"],
+                hovertemplate="%{y}: rho %{x:+.2f}, %{customdata} districts<extra></extra>"))
+            fig.add_vline(x=0, line_color=GREY)
+            fig.update_xaxes(range=[-1.15, 1.15])
+            fig.update_layout(title="Inside each hidden state (states with 10+ districts)",
+                              xaxis_title="rho inside the state", showlegend=False)
+            st.plotly_chart(style(fig, 380), width="stretch")
+
+# ---------------- 5. WHAT MEMORY LEARNED ----------------
+def page_learned():
+    head('🧠 What memory learned', 'Which kinds of ideas tend to hold up, learned from 3,655 experiments.')
+    st.markdown("Memory counts how often each **pair of topics** produced a validated link. "
+                "Version B of the experiment uses exactly this to choose better ideas.")
+    u = mem[mem["reason"] != "obvious: same topic"].copy()
+    u["topics"] = [" + ".join(sorted([a, b])) for a, b in zip(u["topic_x"], u["topic_y"])]
+    g = u.groupby("topics")["label"].agg(tried="size", validated=lambda s: (s == "Validated").sum())
+    g = g[g["tried"] >= 10]
+    g["rate"] = g["validated"] / g["tried"]
+    g = g.sort_values("rate")
+    pick = pd.concat([g.head(8), g.tail(8)])
+    fig = go.Figure(go.Bar(x=pick["rate"], y=pick.index, orientation="h", marker_color=BLUE,
+                           customdata=pick[["validated", "tried"]],
+                           text=[f"{v:.0%}" for v in pick["rate"]], textposition="outside",
+                           hovertemplate="%{y}<br>%{customdata[0]} of %{customdata[1]} validated"
+                                         "<extra></extra>"))
+    fig.update_layout(title="Best and worst topic pairs (tried at least 10 times)",
+                      xaxis_title="Share of tests that were validated", xaxis_tickformat=".0%")
+    st.plotly_chart(style(fig, 620), width="stretch")
+
+# ---------------- 6. DOES MEMORY HELP? ----------------
+def page_memory():
+    head('🏁 Does memory help?', 'The A/B/C/D proof, plus a live race you can run yourself.')
+    if abc.empty:
+        st.warning("Run oracle.py option 4 to see this page.")
+    else:
+        names = o.VERSIONS
+        s = abc.groupby("version").agg(pass_exam=("pass_exam", "mean"), sd=("pass_exam", "std"),
+                                       reported=("reported", "mean"),
+                                       false_alarms=("false_alarms", "mean")).loc[list(names)]
+        s["rate"] = s["false_alarms"] / s["reported"]
+        st.markdown("Every version gets **600 tests**. They are judged on **exam states none of them "
+                    f"ever saw**. Average of {abc['seed'].nunique()} runs.")
+        c1, c2 = st.columns(2)
+        fig = go.Figure(go.Bar(x=[names[v] for v in s.index], y=s["pass_exam"], marker_color=BLUE,
+                               error_y=dict(type="data", array=s["sd"], color=INK2, thickness=1.5),
+                               text=[f"{v:.1f}" for v in s["pass_exam"]], textposition="inside",
+                               insidetextanchor="start", textfont_color="white",
+                               hovertemplate="%{x}: %{y:.1f} findings<extra></extra>"))
+        fig.update_layout(title="Findings that pass the final exam (higher is better)")
+        c1.plotly_chart(style(fig, 420), width="stretch")
+        fig = go.Figure(go.Bar(x=[names[v] for v in s.index], y=s["rate"], marker_color=BLUE,
+                               text=[f"{v:.1%}" for v in s["rate"]], textposition="inside",
+                               insidetextanchor="start", textfont_color="white",
+                               hovertemplate="%{x}: %{y:.1%}<extra></extra>"))
+        fig.update_layout(title="False alarm rate (lower is better)", yaxis_tickformat=".0%")
+        c2.plotly_chart(style(fig, 420), width="stretch")
+        st.caption("The thin black lines show how much each version varied across the runs.")
+        a, d, b = s.loc["A", "pass_exam"], s.loc["D", "pass_exam"], s.loc["B", "pass_exam"]
+        st.success(f"Memory finds **{b / a - 1:+.0%}** more real findings than no memory. "
+                   f"Only **{d / a - 1:+.0%}** comes from not repeating tests; "
+                   f"**{b / d - 1:+.0%}** comes from **learning** which ideas work.")
+
+    # ---- live race (inside "Does memory help?") ----
+    st.divider()
+    st.subheader("🏁 Watch memory learn — a live race")
+    st.markdown("ORACLE now runs all four versions **live on this server**. Each dot on a line is "
+                "one round of 50 tests. The line shows how many findings would pass the final exam "
+                "so far. Change the settings and race again.")
+    c1, c2, c3 = st.columns([2, 1, 1])
+    budget = c1.slider("Tests each version may use", 200, 1500, 600, 100)
+    seed = c2.number_input("Random start (seed)", 0, 999, 7, 1)
+    go_race = c3.button("Start the race", type="primary", width="stretch")
+    if go_race:
+        with st.spinner("Getting every pair's numbers ready (only slow the first time)..."):
+            S = race_setup()
+        curves, finals = {}, {}
+        for v in o.VERSIONS:
+            finals[v], curves[v] = o.run_version(S, v, int(seed), budget, 50, curve=True)
+        spot = st.empty()
+        rounds = max(len(c) for c in curves.values())
+        top = max(max(n for _, n in c) for c in curves.values()) * 1.15 + 1
+        for k in range(2, rounds + 1):
+            fig = go.Figure()
+            for v, name in o.VERSIONS.items():
+                pts = curves[v][:k]
+                fig.add_trace(go.Scatter(
+                    x=[a for a, _ in pts], y=[b for _, b in pts], mode="lines+markers", name=name,
+                    line=dict(color=SERIES[v], width=2.5), marker=dict(size=7, color=SERIES[v],
+                                                                      line=dict(color="white", width=1)),
+                    hovertemplate=f"{name}<br>%{{x}} tests: %{{y}} real findings<extra></extra>"))
+                fig.add_annotation(x=pts[-1][0], y=pts[-1][1], text=f" {v}: {pts[-1][1]}",
+                                   showarrow=False, xanchor="left", font=dict(color=INK, size=13))
+            fig.update_layout(title="Findings that pass the final exam, as the tests are used",
+                              xaxis_title="Tests used", yaxis_title="Real findings so far",
+                              xaxis_range=[0, budget * 1.1], yaxis_range=[0, top],
+                              legend=dict(orientation="h", y=-0.22, x=0))
+            spot.plotly_chart(style(fig, 500), width="stretch", key=f"race_{k}")
+            time.sleep(0.12)
+        a, d, b = finals["A"]["pass_exam"], finals["D"]["pass_exam"], finals["B"]["pass_exam"]
+        winner = max(finals, key=lambda v: finals[v]["pass_exam"])
+        st.success(f"Winner this run: **{o.VERSIONS[winner]}**. B found **{b}** real findings, "
+                   f"D found **{d}**, A found **{a}**. "
+                   + (f"Learning added **{b - d:+d}** over simply not repeating." if d else ""))
+        st.caption("One run can be lucky. The bars above average 10 runs, which is the fair comparison.")
+
+# ---------------- TEST ANY PAIR (LIVE) ----------------
+def page_test():
+    head('🧪 Test any pair (live)', 'Choose any two indicators and watch ORACLE test them on the spot.')
+    st.markdown("Pick **any two health indicators**. ORACLE runs its full test **live**, the same "
+                "rules as a research session: luck check, strength, the surprise test on hidden "
+                "states, and the development check.")
+    names = sorted(indicators)
+
+    def default(word):
+        return next((i for i, n in enumerate(names) if word.lower() in n.lower()), 0)
+
+    def topic_label(n):
+        return f"{n}   [{topic.get(n, '?')}]"
+
+    c1, c2 = st.columns(2)
+    x = c1.selectbox("First indicator", names, index=default("clean fuel"), format_func=topic_label)
+    y = c2.selectbox("Second indicator", names, index=default("All women age 15-49 years who are anaemic"),
+                     format_func=topic_label)
+    mark = pick_district("Highlight a district (optional)", "test_district")
+    if x == y:
+        st.warning("Please choose two different indicators.")
+    elif st.button("Run the test", type="primary"):
+        disc, hold = o.split_states(data, [0.7, 0.3])
+        with st.status("ORACLE is testing...", expanded=True) as status:
+            obvious = o.is_obvious(x, y, topic)
+            st.write(("⚠️ Same topic (" + str(topic.get(x)) + "): ORACLE would normally skip this "
+                      "as obvious. Testing anyway so you can see.") if obvious else
+                     f"✅ Different topics: {topic.get(x)} × {topic.get(y)}")
+            a = disc[[x, y]].dropna()
+            if len(a) < 30:
+                status.update(label="Not enough districts have both numbers.", state="error")
+                st.stop()
+            rho_d, p_d = map(float, stats.spearmanr(a[x], a[y]))
+            st.write(f"1️⃣ Discovery states: rho = {rho_d:+.2f}, raw p = {p_d:.1e}, n = {len(a)}")
+            row = mem[((mem["x"] == x) & (mem["y"] == y)) | ((mem["x"] == y) & (mem["y"] == x))]
+            if len(row) and pd.notna(row.iloc[0]["p_disc_adj"]):
+                p_adj = float(row.iloc[0]["p_disc_adj"])
+                st.write(f"2️⃣ Luck check: memory already holds this pair "
+                         f"({card_id(row.iloc[0]['id'])}); corrected p = {p_adj:.1e}")
+            else:
+                family = list(tested["p_disc"]) + [p_d]
+                p_adj = float(multipletests(family, method="fdr_bh")[1][-1])
+                st.write(f"2️⃣ Luck check against all {len(family):,} tests in memory: "
+                         f"corrected p = {p_adj:.1e}")
+            b = hold[[x, y]].dropna()
+            rho_h, p_h = map(float, stats.spearmanr(b[x], b[y])) if len(b) >= 3 else (0.0, 1.0)
+            st.write(f"3️⃣ Hidden states (never used above): rho = {rho_h:+.2f}, p = {p_h:.1e}, n = {len(b)}")
+            label, reason = o.judge(p_adj, rho_d, len(b), rho_h, p_h)
+            dev_line = None
+            if label == "Validated" and x not in o.DEVELOPMENT and y not in o.DEVELOPMENT:
+                rp, pp, _ = o.partial_spearman(disc, x, y)
+                rph, pph, _ = o.partial_spearman(hold, x, y)
+                ok = abs(rp) >= o.MIN_PARTIAL and pp < 0.05 and (rp > 0) == (rph > 0) and pph < 0.05
+                dev_line = (f"{'Survives' if ok else 'Explained by'} the development check: rho "
+                            f"{rho_d:+.2f} → {rp:+.2f} with wealth and schooling held steady "
+                            f"(hidden states {rph:+.2f})")
+                st.write("4️⃣ " + dev_line)
+            status.update(label="Test complete", state="complete")
+        badge = {"Validated": ":green-badge[VALIDATED]", "Pattern": ":orange-badge[PATTERN: TOO WEAK]",
+                 "Rejected": ":red-badge[REJECTED]"}.get(label, ":red-badge[FAILED VALIDATION]")
+        left, right = st.columns([3, 2])
+        left.plotly_chart(scatter(data, x, y, mark), width="stretch")
+        with right:
+            st.markdown(f"### Verdict {badge}")
+            meaning = {
+                "Validated": "This link is real in the data: it passed the luck check, it is strong enough, "
+                             "and it held on states ORACLE never saw.",
+                "Pattern": "The link is real but too weak to matter much.",
+                "Rejected": "This could easily be luck, so ORACLE does not trust it.",
+            }.get(label, "It looked real at first, but it did NOT hold on the hidden states, so it was "
+                         "probably true only in some regions.")
+            st.markdown(f'<div class="sentence">{meaning}</div>', unsafe_allow_html=True)
+            st.markdown(plain(x, y, rho_d), unsafe_allow_html=True)
+            st.markdown(f"**Reason:** {reason}")
+            if dev_line:
+                st.markdown(f"**Development check:** {dev_line}")
+            tn = data[data["State"] == "Tamil Nadu"][[x, y]].dropna()
+            if len(tn) >= 10:
+                st.markdown(f"**Tamil Nadu ({len(tn)} districts):** rho = "
+                            f"{stats.spearmanr(tn[x], tn[y])[0]:+.2f}")
+            st.info("Association, not cause. District averages do not describe individuals.")
+
+# ---------------- WHAT IF? ----------------
+def page_whatif():
+    head('🎚️ What if?', 'Do the results depend on lucky settings? Move the sliders and see.')
+    st.markdown("Every rule in ORACLE has a setting. A fair question is: **do the results only "
+                "appear because of the settings we chose?** Move the sliders and see.")
+    P = pair_stats()
+    c1, c2, c3 = st.columns(3)
+    min_rho = c1.slider("Strength cut-off (|rho| at least)", 0.10, 0.60, o.MIN_RHO, 0.05)
+    alpha = c2.select_slider("Luck check strictness (false discovery rate)",
+                             [0.01, 0.05, 0.10], value=0.05)
+    factor = c3.slider("Hidden states must keep at least this share of the cut-off",
+                       0.25, 1.0, 0.5, 0.25)
+
+    def count(m_rho, a_):
+        adj = multipletests(P["p_d"], method="fdr_bh")[1]
+        sup = (adj < a_) & (P["rho_d"].abs() >= m_rho)
+        val = sup & (P["n_h"] >= o.MIN_HOLD) & (np.sign(P["rho_h"]) == np.sign(P["rho_d"])) & \
+            (P["p_h"] < 0.05) & (P["rho_h"].abs() >= m_rho * factor)
+        return int(sup.sum()), int(val.sum())
+
+
+    sup_n, val_n = count(min_rho, alpha)
+    c = st.columns(3)
+    c[0].metric("Pass luck check + strength", f"{sup_n:,}")
+    c[1].metric("Validated on hidden states", f"{val_n:,}")
+    c[2].metric("Share that held up", f"{val_n / sup_n:.0%}" if sup_n else "-")
+    grid = np.round(np.arange(0.10, 0.61, 0.05), 2)
+    rates = []
+    for g in grid:
+        s_, v_ = count(g, alpha)
+        rates.append(v_ / s_ if s_ else np.nan)
+    fig = go.Figure(go.Scatter(x=grid, y=rates, mode="lines+markers", line=dict(color=BLUE, width=2.5),
+                               marker=dict(size=8, color=BLUE, line=dict(color="white", width=1)),
+                               hovertemplate="cut-off %{x:.2f}: %{y:.0%} held up<extra></extra>"))
+    fig.add_vline(x=min_rho, line_color=GREY, line_dash="dot")
+    fig.update_layout(title="Share of supported links that held on hidden states, at each cut-off",
+                      xaxis_title="Strength cut-off", yaxis_title="Held up", yaxis_tickformat=".0%",
+                      yaxis_range=[0, 1.05])
+    st.plotly_chart(style(fig, 380), width="stretch")
+    st.caption("If the share stays high across cut-offs, the findings do not depend on one lucky "
+               "setting. Our chosen settings are 0.30, 0.05 and 0.5.")
+
+# ---------------- TAMIL NADU EXPLORER ----------------
+def page_tn():
+    head('📍 Tamil Nadu explorer', 'Each district compared with the 50 most similar districts in India.')
+
+    st.markdown("Pick a **Tamil Nadu district**. ORACLE compares it with the **50 districts in India "
+                "most like it in development** (clean fuel, sanitation, electricity, women's "
+                "schooling), so the comparison is fair.")
+    tn_names = sorted(data.loc[data["State"] == "Tamil Nadu", "District"])
+    d_name = st.selectbox("District", tn_names, index=tn_names.index("Chennai") if "Chennai" in tn_names else 0)
+    dev_all = o.development_score(data)
+    me = data.index[(data["State"] == "Tamil Nadu") & (data["District"] == d_name)][0]
+    similar = (dev_all - dev_all[me]).abs().drop(me).nsmallest(50).index
+    rows = []
+    for ind in indicators:
+        v = data.at[me, ind]
+        col = data[ind]
+        if pd.isna(v) or col.std() == 0:
+            continue
+        med = col[similar].median()
+        rows.append((ind, v, med, col.median(), (v - med) / col.std(),
+                     int(col.rank(ascending=False)[me]), int(col.notna().sum())))
+    T = pd.DataFrame(rows, columns=["Indicator", "District", "Similar districts (median)",
+                                    "India (median)", "gap", "Rank (1 = highest)", "of"])
+    c = st.columns(3)
+    c[0].metric("Development score", f"{dev_all[me]:.0%}", help="0% = least developed district in India, 100% = most")
+    c[1].metric("Indicators compared", f"{len(T)}")
+    c[2].metric("Similar districts used", "50")
+    show = pd.concat([T.nlargest(7, "gap"), T.nsmallest(7, "gap")]).sort_values("gap")
+    fig = go.Figure(go.Bar(
+        x=show["gap"], y=[short(i, 55) for i in show["Indicator"]], orientation="h",
+        marker_color=[ORANGE if g > 0 else BLUE for g in show["gap"]],
+        text=[f"{v:.1f} vs {m:.1f} ({'above' if g > 0 else 'below'})"
+              for v, m, g in zip(show["District"], show["Similar districts (median)"], show["gap"])],
+        textposition="outside", cliponaxis=False,
+        hovertemplate="%{y}<br>%{text}<extra></extra>"))
+    fig.add_vline(x=0, line_color=GREY)
+    lim = show["gap"].abs().max() * 1.6
+    fig.update_xaxes(range=[-lim, lim])
+    fig.update_layout(title=f"Where {d_name} is furthest above and below similar districts",
+                      xaxis_title="Difference from similar districts (in spreads of all India)")
+    st.plotly_chart(style(fig, 560), width="stretch")
+    st.caption("Above or below is not automatically good or bad: more anaemia is worse, more "
+               "vaccination is better. Read each label.")
+    with st.expander(f"Every indicator for {d_name}"):
+        st.dataframe(T.drop(columns="gap").round(1), width="stretch", hide_index=True)
+
+
+# ================================================================
+#  HEALTH ATLAS: issue-wise, gender-wise and age-wise comparisons
+#  Values are for districts. "Median district" = the middle district,
+#  so a few extreme districts cannot pull the number.
+# ================================================================
+STATES = sorted(data["State"].unique())
+
+GENDER = [  # (short name, women's indicator, men's indicator)
+    ("Blood sugar high, or on medicine",
+     "Female Blood sugar level high or very high (>140 mg/dl) or taking medicine to control blood sugar level (%)",
+     "Male Blood sugar level high or very high (>140 mg/dl) or taking medicine to control blood sugar level (%)"),
+    ("Blood sugar very high (>160 mg/dl)",
+     "Female Blood sugar level very high (>160 mg/dl) (%)", "Male Blood sugar level very high (>160 mg/dl) (%)"),
+    ("High blood pressure, or on medicine",
+     "Female Elevated blood pressure or taking medicine to control blood pressure (%)",
+     "Male Elevated blood pressure or taking medicine to control blood pressure (%)"),
+    ("Moderately or severely high blood pressure",
+     "Female Moderately or severely elevated blood pressure (%)", "Male Moderately or severely elevated blood pressure (%)"),
+    ("Use any kind of tobacco (15+)",
+     "Women age 15 years and above who use any kind of tobacco (%)",
+     "Men age 15 years and above who use any kind of tobacco (%)"),
+    ("Drink alcohol (15+)",
+     "Women age 15 years and above who consume alcohol (%)", "Men age 15 years and above who consume alcohol (%)"),
+]
+GENDER = [g for g in GENDER if g[1] in data.columns and g[2] in data.columns]
+MEN, WOMEN = BLUE, ORANGE
+
+ANAEMIA_BY_AGE = [("Children<br>6–59 months", "Children age 6-59 months who are anaemic"),
+                  ("Girls<br>15–19", "All women age 15-19 years who are anaemic (%)"),
+                  ("Women<br>15–49", "All women age 15-49 years who are anaemic (%)"),
+                  ("Non-pregnant<br>women 15–49", "Nonpregnant women age 15-49 years who are anaemic")]
+
+LIFE_STAGES = [  # (stage, [(label, indicator, lower_is_better)])
+    ("👶 Children under 5", [
+        ("Stunted", "Children under 5 years who are stunted (height for age) (%)", True),
+        ("Underweight", "Children under 5 years who are underweight (weight for age) (%)", True),
+        ("Wasted", "Children under 5 years who are wasted (weight for height) (%)", True),
+        ("Overweight", "Children under 5 years who are overweight (weight fo rheight)20 (%)", True),
+        ("Anaemic", "Children age 6-59 months who are anaemic", True)]),
+    ("🧒 Teenage girls 15–19", [
+        ("Anaemic", "All women age 15-19 years who are anaemic (%)", True),
+        ("Mothers / pregnant", "Women age 15-19 years who were already mothers or pregnant at the time of the survey (%)", True)]),
+    ("👩 Young women", [
+        ("Married before 18", "Women age 2024 years married before age 18 years (%)", True),
+        ("Hygienic period care", "Women age 15-24 years who use hygienic methods of protection during their menstrual period (%)", False)]),
+    ("👩‍🦱 Women 15–49", [
+        ("Anaemic", "All women age 15-49 years who are anaemic (%)", True),
+        ("Underweight", "Women whose Body Mass Index (BMI) is below normal (BMI <18)", True),
+        ("Overweight / obese", "Women who are overweight or obese", True),
+        ("Risky waist-to-hip", "Women who have high risk waisttohip ratio", True)]),
+    ("🧑‍🦳 Adults 15+ (women and men)", [
+        ("Women: blood sugar", GENDER[0][1], True), ("Men: blood sugar", GENDER[0][2], True),
+        ("Women: blood pressure", GENDER[2][1], True), ("Men: blood pressure", GENDER[2][2], True)]),
+]
+
+
+def is_pct(name):
+    return "(Rs)" not in name and "per 1,000" not in name
+
+
+def med(table, col):
+    v = table[col].median()
+    return float(v) if pd.notna(v) else None
+
+
+def state_pick(key):
+    return st.selectbox("Compare India with a state", STATES,
+                        index=STATES.index("Tamil Nadu") if "Tamil Nadu" in STATES else 0, key=key)
+
+
+def state_ranking(col, chosen, title, height=None):
+    """Bar per state (median district), the chosen state in orange."""
+    r = data.groupby("State")[col].median().dropna().sort_values()
+    fig = go.Figure(go.Bar(
+        x=r.values, y=r.index, orientation="h",
+        marker_color=[ORANGE if s_ == chosen else "#84b9f3" for s_ in r.index],
+        text=[f"{v:.1f}" for v in r.values], textposition="outside", cliponaxis=False,
+        hovertemplate="%{y}: %{x:.1f}<extra></extra>"))
+    fig.add_vline(x=float(data[col].median()), line_color=INK2, line_dash="dot",
+                  annotation_text="India", annotation_position="top")
+    fig.update_layout(title=title, showlegend=False, yaxis=dict(tickfont=dict(size=11)))
+    return style(fig, height or max(420, 22 * len(r) + 80))
+
+
+def page_issues():
+    head("🩺 Health issues", "Pick a health issue and compare India with any state, indicator by indicator.")
+    groups = {}
+    for ind in indicators:
+        groups.setdefault(topic.get(ind, "Other"), []).append(ind)
+    c1, c2 = st.columns([2, 1])
+    issue = c1.selectbox("Health issue", sorted(groups), format_func=lambda g: f"{g}  ({len(groups[g])} indicators)",
+                         index=sorted(groups).index("Anaemia") if "Anaemia" in groups else 0)
+    with c2:
+        chosen = state_pick("issue_state")
+    sub = data[data["State"] == chosen]
+    inds = groups[issue]
+    pct = [i for i in inds if is_pct(i)]
+    other = [i for i in inds if not is_pct(i)]
+    if other:
+        cols = st.columns(len(other))
+        for col_, i in zip(cols, other):
+            iv, sv = med(data, i), med(sub, i)
+            col_.metric(short(i, 60), f"{sv:,.0f}" if sv is not None else "-",
+                        delta=f"{sv - iv:+,.0f} vs India" if sv is not None and iv is not None else None,
+                        delta_color="off", help=i)
+    if pct:
+        rows = [(short(i, 58), med(data, i), med(sub, i), i) for i in pct]
+        rows = [r for r in rows if r[1] is not None and r[2] is not None]
+        rows.sort(key=lambda r: r[1])
+        fig = go.Figure()
+        for lab, a, b, _ in rows:
+            fig.add_trace(go.Scatter(x=[a, b], y=[lab, lab], mode="lines", showlegend=False,
+                                     line=dict(color=GRID, width=3), hoverinfo="skip"))
+        fig.add_trace(go.Scatter(x=[r[1] for r in rows], y=[r[0] for r in rows], mode="markers",
+                                 name="India (median district)", customdata=[r[3] for r in rows],
+                                 marker=dict(color=BLUE, size=11, line=dict(color="white", width=1.5)),
+                                 hovertemplate="%{customdata}<br>India: %{x:.1f}%<extra></extra>"))
+        fig.add_trace(go.Scatter(x=[r[2] for r in rows], y=[r[0] for r in rows], mode="markers",
+                                 name=f"{chosen} (median district)", customdata=[r[3] for r in rows],
+                                 marker=dict(color=ORANGE, size=11, symbol="diamond",
+                                             line=dict(color="white", width=1.5)),
+                                 hovertemplate="%{customdata}<br>" + chosen + ": %{x:.1f}%<extra></extra>"))
+        fig.update_layout(title=f"{issue}: India vs {chosen}", xaxis_title="Percent",
+                          legend=dict(orientation="h", y=1.1, x=0), xaxis_rangemode="tozero")
+        st.plotly_chart(style(fig, max(300, 44 * len(rows) + 120)), width="stretch")
+        above = sum(1 for r_ in rows if r_[2] > r_[1])
+        biggest = max(rows, key=lambda r_: abs(r_[2] - r_[1]))
+        takeaway(f"{chosen} is above India's typical district on <b>{above} of {len(rows)}</b> {issue.lower()} "
+                 f"indicators. The biggest difference is <b>{biggest[0]}</b>: {biggest[2]:.1f}% vs "
+                 f"{biggest[1]:.1f}% for India.")
+    pick = st.selectbox("Rank all states on one indicator", inds, format_func=lambda i: short(i, 110))
+    st.plotly_chart(state_ranking(pick, chosen, f"States ranked: {short(pick, 80)}"), width="stretch")
+    st.markdown('<div class="note">Each state is shown by its <b>median district</b>. This is a fair '
+                'comparison of districts, not a population-weighted state figure.</div>',
+                unsafe_allow_html=True)
+
+
+def page_gender():
+    head("⚧️ Women and men", "The same health measure for women and for men, side by side.")
+    chosen = state_pick("gender_state")
+    sub = data[data["State"] == chosen]
+
+    sr = [("Sex ratio, whole population", "Sex ratio of the total population (females per 1,000 males)"),
+          ("Sex ratio at birth (last 5 years)", "Sex ratio at birth for children born in the last five years (females per 1,000 males)")]
+    blocks = st.columns(len(sr))
+    for blk, (lab, col) in zip(blocks, sr):
+        if col in data.columns:
+            with blk:
+                st.markdown(f"**{lab}** · females per 1,000 males")
+                a, b = st.columns(2)
+                a.metric("India", f"{med(data, col):,.0f}")
+                b.metric(short(chosen, 22), f"{med(sub, col):,.0f}",
+                         delta=f"{med(sub, col) - med(data, col):+,.0f} vs India")
+
+    top_all = max(med(t_, c_) or 0 for t_ in (data, sub) for g_ in GENDER for c_ in g_[1:]) * 1.15
+
+    def dumbbell(table, where):
+        labs = [g[0] for g in GENDER]
+        w = [med(table, g[1]) for g in GENDER]
+        m = [med(table, g[2]) for g in GENDER]
+        fig = go.Figure()
+        for lab, a, b in zip(labs, w, m):
+            fig.add_trace(go.Scatter(x=[a, b], y=[lab, lab], mode="lines", showlegend=False,
+                                     line=dict(color=GRID, width=3), hoverinfo="skip"))
+        fig.add_trace(go.Scatter(x=w, y=labs, mode="markers+text", name="Women", text=[f"{v:.1f}" for v in w],
+                                 textposition="top center", marker=dict(color=WOMEN, size=12, line=dict(color="white", width=1.5)),
+                                 hovertemplate="Women: %{x:.1f}%<extra></extra>"))
+        fig.add_trace(go.Scatter(x=m, y=labs, mode="markers+text", name="Men", text=[f"{v:.1f}" for v in m],
+                                 textposition="bottom center", marker=dict(color=MEN, size=12, line=dict(color="white", width=1.5)),
+                                 hovertemplate="Men: %{x:.1f}%<extra></extra>"))
+        fig.update_traces(cliponaxis=False)
+        fig.update_layout(title=where, xaxis_title="Percent (median district)", xaxis_range=[-1, top_all],
+                          legend=dict(orientation="h", y=1.12, x=0), yaxis=dict(autorange="reversed"))
+        return style(fig, 430)
+
+    c1, c2 = st.columns(2)
+    c1.plotly_chart(dumbbell(data, "India"), width="stretch")
+    c2.plotly_chart(dumbbell(sub, chosen), width="stretch")
+
+    st.markdown("#### Look closer at one measure")
+    name = st.selectbox("Measure", [g[0] for g in GENDER])
+    g = next(g for g in GENDER if g[0] == name)
+    t = data[["State", "District", g[1], g[2]]].dropna()
+    left, right = st.columns([3, 2])
+    fig = go.Figure()
+    for is_s, colour, label in [(False, "#84b9f3", "Other districts"), (True, ORANGE, chosen)]:
+        part = t[(t["State"] == chosen) == is_s]
+        fig.add_trace(go.Scatter(x=part[g[1]], y=part[g[2]], mode="markers", name=f"{label} ({len(part)})",
+                                 marker=dict(color=colour, size=9 if is_s else 7, opacity=.95 if is_s else .6,
+                                             line=dict(color="white", width=1)),
+                                 customdata=part[["District", "State"]],
+                                 hovertemplate="<b>%{customdata[0]}</b>, %{customdata[1]}<br>Women: %{x}%<br>"
+                                               "Men: %{y}%<extra></extra>"))
+    hi = float(max(t[g[1]].max(), t[g[2]].max())) * 1.05
+    fig.add_trace(go.Scatter(x=[0, hi], y=[0, hi], mode="lines", name="Equal for women and men",
+                             line=dict(color=INK2, dash="dot", width=1.5), hoverinfo="skip"))
+    fig.update_layout(title=f"{name}: every district", xaxis_title="Women (%)", yaxis_title="Men (%)",
+                      xaxis_range=[0, hi], yaxis_range=[0, hi])
+    left.plotly_chart(style(fig, 470), width="stretch")
+    mi, wi, ms, ws = med(data, g[2]), med(data, g[1]), med(sub, g[2]), med(sub, g[1])
+
+    def compare(a, b):
+        if not b:
+            return "much more likely than women"
+        r_ = a / b
+        if 0.9 <= r_ <= 1.1:
+            return "about as likely as women"
+        return f"<b>{r_:.1f}×</b> as likely as women" if r_ > 1 else f"<b>{1 / r_:.1f}×</b> less likely than women"
+    takeaway(f"<b>{name}</b>: in India's typical district, men are {compare(mi, wi)} "
+             f"({mi:.1f}% vs {wi:.1f}%). In {chosen}, men are {compare(ms, ws)} ({ms:.1f}% vs {ws:.1f}%).")
+    men_higher = float((t[g[2]] > t[g[1]]).mean())
+    with right:
+        st.metric("Districts where men are higher", f"{men_higher:.0%}")
+        st.metric("Districts where women are higher", f"{1 - men_higher:.0%}")
+        gap = (t[g[2]] - t[g[1]])
+        st.metric("Typical gap (men − women)", f"{gap.median():+.1f} points")
+        st.caption("Dots above the dotted line: men higher. Below it: women higher.")
+    data_gap = data.assign(_gap=data[g[2]] - data[g[1]])
+    r = data_gap.groupby("State")["_gap"].median().dropna().sort_values()
+    fig = go.Figure(go.Bar(x=r.values, y=r.index, orientation="h",
+                           marker_color=[ORANGE if s_ == chosen else "#84b9f3" for s_ in r.index],
+                           text=[f"{v:+.1f}" for v in r.values], textposition="outside", cliponaxis=False,
+                           hovertemplate="%{y}: men %{x:+.1f} points vs women<extra></extra>"))
+    fig.add_vline(x=0, line_color=INK2)
+    fig.update_layout(title=f"Gender gap by state: {name} (men minus women)", xaxis_title="Percentage points",
+                      showlegend=False, yaxis=dict(tickfont=dict(size=11)))
+    st.plotly_chart(style(fig, max(420, 22 * len(r) + 80)), width="stretch")
+
+
+def page_age():
+    head("👨‍👩‍👧 Age groups and life stages", "How health changes from early childhood to adulthood.")
+    chosen = state_pick("age_state")
+    sub = data[data["State"] == chosen]
+    groups = [(lab, col) for lab, col in ANAEMIA_BY_AGE if col in data.columns]
+    c1, c2 = st.columns(2)
+    fig = go.Figure()
+    for where, table, colour in [("India", data, BLUE), (chosen, sub, ORANGE)]:
+        vals = [med(table, col) for _, col in groups]
+        fig.add_trace(go.Bar(x=[lab for lab, _ in groups], y=vals, name=where, marker_color=colour,
+                             text=[f"{v:.1f}%" for v in vals], textposition="outside", cliponaxis=False,
+                             hovertemplate=where + ": %{y:.1f}%<extra></extra>"))
+    fig.update_layout(title="Anaemia at each age (median district)", yaxis_title="Anaemic (%)",
+                      barmode="group", legend=dict(orientation="h", y=1.12, x=0), yaxis_rangemode="tozero")
+    c1.plotly_chart(style(fig, 440), width="stretch")
+    fig = go.Figure()
+    for lab, col in groups:
+        fig.add_trace(go.Box(y=data[col], name=lab, marker_color=BLUE, line=dict(width=1.5),
+                             fillcolor="rgba(37,125,224,.18)", boxpoints=False, showlegend=False,
+                             hovertemplate=lab.replace("<br>", " ") + ": %{y:.1f}%<extra></extra>"))
+        sm = med(sub, col)
+        if sm is not None:
+            fig.add_trace(go.Scatter(x=[lab], y=[sm], mode="markers", showlegend=lab == groups[0][0],
+                                     name=f"{chosen} (median)", marker=dict(color=ORANGE, size=13, symbol="diamond",
+                                                                           line=dict(color="white", width=1.5)),
+                                     hovertemplate=chosen + ": %{y:.1f}%<extra></extra>"))
+    fig.update_layout(title="How much districts differ, at each age", yaxis_title="Anaemic (%)",
+                      legend=dict(orientation="h", y=1.12, x=0))
+    c2.plotly_chart(style(fig, 440), width="stretch")
+    st.caption("Box = the middle half of India's districts; whiskers = the usual range. "
+               "Orange diamond = the chosen state.")
+    vals = [(lab.replace("<br>", " "), med(sub, col)) for lab, col in groups if med(sub, col) is not None]
+    if vals:
+        hi_lab, hi_v = max(vals, key=lambda v: v[1])
+        takeaway(f"In {chosen}, anaemia is highest among <b>{hi_lab.lower()}</b> ({hi_v:.1f}% in the typical "
+                 f"district). Anaemia is common at every age, so it is a problem for the whole family, "
+                 f"not one group.")
+
+    st.markdown(f"#### Life stages: {chosen} compared with India")
+    st.caption("Big number = the state's median district. Small number = difference from India's median "
+               "district. Green = better than India, red = worse.")
+    for stage, items in LIFE_STAGES:
+        items = [it for it in items if it[1] in data.columns]
+        if not items:
+            continue
+        st.markdown(f"**{stage}**")
+        cols = st.columns(len(items))
+        for col_, (lab, ind, lower_better) in zip(cols, items):
+            sv, iv = med(sub, ind), med(data, ind)
+            if sv is None or iv is None:
+                col_.metric(lab, "-")
+                continue
+            col_.metric(lab, f"{sv:.1f}%", delta=f"{sv - iv:+.1f} vs India",
+                        delta_color="inverse" if lower_better else "normal", help=ind)
+
+
+# ---------------- NAVIGATION ----------------
+P_TEST = st.Page(page_test, title="Test any pair", icon="🧪")
+P_GENDER = st.Page(page_gender, title="Women and men", icon="⚧️")
+P_AGE = st.Page(page_age, title="Age groups", icon="👨‍👩‍👧")
+P_MEMORY = st.Page(page_memory, title="Does memory help?", icon="🏁")
+nav = st.navigation({
+    "Discoveries": [st.Page(page_overview, title="Overview", icon="📊", default=True),
+                    st.Page(page_explore, title="Explore a finding", icon="🔬"),
+                    st.Page(page_surprises, title="Real surprises", icon="💡"),
+                    st.Page(page_failures, title="Failures explained", icon="🕵️")],
+    "Live lab": [P_TEST,
+                 st.Page(page_whatif, title="What if?", icon="🎚️")],
+    "Health atlas": [st.Page(page_issues, title="Health issues", icon="🩺"),
+                     P_GENDER, P_AGE,
+                     st.Page(page_tn, title="Tamil Nadu explorer", icon="📍")],
+    "Memory and proof": [st.Page(page_learned, title="What memory learned", icon="🧠"),
+                         P_MEMORY],
+})
+with st.sidebar:
+    st.markdown(f"### 🔎 {o.NAME}")
+    st.caption("Autonomous Public Health Knowledge Discovery Engine")
+nav.run()
+with st.sidebar:
+    st.divider()
+    st.caption("Data: NFHS-5 district factsheets (2019–21), Ministry of Health and Family Welfare. "
+               "Public, aggregated data only. Associations, never causes.")
+    with st.expander("📖 Words used on this site"):
+        st.markdown("""
+- **Link / association**: two numbers rise and fall together across districts. It does **not** mean one causes the other.
+- **rho (link strength)**: from −1 to +1. 0 = no link; near ±1 = very strong. Minus = one goes up as the other goes down.
+- **p-value**: how likely a link this strong would appear by pure luck. Smaller = less likely to be luck.
+- **Luck check (Benjamini–Hochberg)**: when you test thousands of pairs, some look real by chance. This removes them.
+- **Hidden states**: states ORACLE never looked at while discovering. A link must hold there too.
+- **Validated**: passed the luck check, is at least moderate, and held on hidden states.
+- **Wealth (development) check**: is the link still there once richer, better-educated districts are accounted for?
+- **Median district**: the middle district when all are lined up; not pulled by a few extreme ones.
+""")
+    st.caption("Team: Srinivasan V · S V Esakki Roshan · Barath S · Bhaktavatsalam Vidyashram")
