@@ -1372,7 +1372,7 @@ Four versions each get 600 tests and are judged on exam states none of them saw.
 
 ### Team
 Srinivasan V · S V Esakki Roshan · Barath S — Bhaktavatsalam Vidyashram, Chennai.
-The idea is ours; we used AI as a tool to help build the program and materials.
+The idea, the design and the testing are ours: we chose every check, found the errors in the data, ran the experiments and explained the results. We used AI as an assistant to help us write and debug the code.
 
 ### How to cite
 *{o.NAME}: Autonomous Public Health Knowledge Discovery Engine. Times NIE Vista Ideathon, 2026.
