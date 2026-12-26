@@ -10,6 +10,7 @@
 import os
 import sqlite3
 import time
+from html import escape as html_escape
 
 import numpy as np
 import pandas as pd
@@ -192,6 +193,8 @@ if not os.path.exists(o.DB):
     st.stop()
 
 data, indicators, topic, mem, dev, notes, abc = load()
+for _c in ("topic_x", "topic_y"):            # a few indicators have no topic in the source file
+    mem[_c] = mem[_c].fillna("Other").replace("", "Other")
 tested = mem[mem["p_disc"].notna()]
 validated = mem[mem["label"] == "Validated"]
 failed = mem[mem["reason"].str.startswith("failed", na=False)]
@@ -214,12 +217,13 @@ def hero():
 
 SECTIONS = {  # page title -> (section, colour, light background)
     "Discoveries": ("#1b64be", "#e8f1fd"), "Live lab": ("#d6457f", "#fde9f1"),
-    "Health atlas": ("#00a888", "#e3f8f3"), "Memory and proof": ("#e76624", "#fdeee6")}
+    "Health atlas": ("#00a888", "#e3f8f3"), "Memory and proof": ("#e76624", "#fdeee6"),
+    "About": ("#5b4bdb", "#eeebfd")}
 PAGE_SECTION = {"Overview": "Discoveries", "Explore a finding": "Discoveries", "Real surprises": "Discoveries",
                 "Failures explained": "Discoveries", "Test any pair": "Live lab", "What if?": "Live lab",
                 "Health issues": "Health atlas", "Women and men": "Health atlas", "Age groups": "Health atlas",
                 "Tamil Nadu explorer": "Health atlas", "What memory learned": "Memory and proof",
-                "Does memory help?": "Memory and proof"}
+                "Does memory help?": "Memory and proof", "About and method": "About"}
 HOW_TO_READ = {
     "Overview": "Each bar is one stage of checking. ORACLE starts with every possible pair of health "
                 "numbers and keeps only the links that pass every test.",
@@ -372,6 +376,21 @@ def page_explore():
     if choice_filter.startswith("Only"):
         show = show[show["verdict"] == "Survives development check"]
     show = show.assign(strength=show["rho_hold"].abs()).sort_values("strength", ascending=False)
+    q = st.text_input("🔎 Search findings", placeholder="Type a word, e.g. anaemia, tobacco, vaccination, Tamil")
+    if q.strip():
+        words = q.lower().split()
+        hay = (show["x"] + " " + show["y"] + " " + show["topic_x"] + " " + show["topic_y"]).str.lower()
+        show = show[hay.apply(lambda h: all(w in h for w in words))]
+        st.caption(f"{len(show)} findings mention “{q.strip()}”.")
+    if show.empty:
+        st.warning("No validated finding matches that search. Try a shorter word, such as 'anaem' or 'child'.")
+        return
+    table = show.assign(ID=show["id"].map(card_id))[["ID", "x", "y", "rho_disc", "rho_hold", "verdict"]].rename(
+        columns={"x": "Indicator 1", "y": "Indicator 2", "rho_disc": "Strength (learned states)",
+                 "rho_hold": "Strength (hidden states)", "verdict": "Wealth check"}).round(2)
+    st.download_button(f"⬇️ Download these {len(show)} findings (CSV, opens in Excel)",
+                       table.to_csv(index=False).encode("utf-8"), file_name="oracle_findings.csv",
+                       mime="text/csv")
     labels = {f"{card_id(r.id)}  ·  {short(r.x, 55)}  ↔  {short(r.y, 55)}": r.id for r in show.itertuples()}
     c1, c2 = st.columns([3, 1])
     pick = c1.selectbox(f"Choose one of {len(labels)} findings", list(labels))
@@ -408,6 +427,36 @@ def page_explore():
                             f"({'same' if (tn_rho > 0) == (r['rho_disc'] > 0) else 'opposite'} direction, "
                             f"rho {tn_rho:+.2f})")
             st.info("Association, not cause. District averages do not describe individuals.")
+            st.download_button("⬇️ Download this Evidence Card", evidence_text(r, tn_rho, len(tn)),
+                               file_name=f"{card_id(r['id'])}_evidence_card.txt", mime="text/plain")
+
+
+def evidence_text(r, tn_rho, tn_n):
+    """The full Evidence Card as plain text, ready to save or print."""
+    lines = [f"{o.NAME} - EVIDENCE CARD", "=" * 60,
+             f"Discovery ID            : {card_id(r['id'])}",
+             "Evidence level          : VALIDATED",
+             f"In plain words          : {plain(r['x'], r['y'], r['rho_disc']).replace('<i>', '').replace('</i>', '').replace('<b>', '').replace('</b>', '')}",
+             f"Hypothesis              : Across districts, '{r['x']}' is associated with '{r['y']}'",
+             f"Topics                  : {r['topic_x']} x {r['topic_y']}",
+             f"Data                    : {o.DATASET} ({o.PERIOD}), district level",
+             "Method                  : Spearman rank correlation; Benjamini-Hochberg luck check across all "
+             "pairs tested; re-test on 30% of states held out",
+             f"Discovery result        : rho = {r['rho_disc']:+.2f}, corrected p = {r['p_disc_adj']:.1e}, "
+             f"n = {int(r['n_disc'])} districts",
+             f"Independent validation  : PASSED. Hidden states: rho = {r['rho_hold']:+.2f}, "
+             f"p = {r['p_hold']:.1e}, n = {int(r['n_hold'])} districts"]
+    if pd.notna(r.get("rho_partial")):
+        lines.append(f"Development check       : {r['verdict']}: rho {r['rho_disc']:+.2f} -> {r['rho_partial']:+.2f} "
+                     "with wealth and schooling held steady")
+    if tn_rho is not None:
+        lines.append(f"Tamil Nadu case study   : rho = {tn_rho:+.2f}, n = {tn_n} districts")
+    lines += ["Alternative explanations: Both may be driven by a third factor such as wealth, urbanisation "
+              "or education (confounding).",
+              "Limitations             : Association, NOT cause. District averages do not apply to individuals. "
+              "Cross-sectional data from 2019-21 (partly COVID period).",
+              f"Reproduce               : memory row id {int(r['id'])}, seed {o.SEED}", "=" * 60]
+    return "\n".join(lines)
 
 # ---------------- 3. REAL SURPRISES ----------------
 def page_surprises():
@@ -517,19 +566,23 @@ def page_memory():
         st.markdown("Every version gets **600 tests**. They are judged on **exam states none of them "
                     f"ever saw**. Average of {abc['seed'].nunique()} runs.")
         c1, c2 = st.columns(2)
-        ticks = {"A": "A<br>no memory", "D": "D<br>no repeats", "B": "B<br>learns", "C": "C<br>learns + checks"}
+        ticks = {"A": "A<br>no<br>memory", "D": "D<br>no<br>repeats", "B": "B<br>learns", "C": "C<br>learns<br>+ checks"}
         fig = go.Figure(go.Bar(x=[ticks[v] for v in s.index], y=s["pass_exam"], marker_color=BLUE,
                                error_y=dict(type="data", array=s["sd"], color=INK2, thickness=1.5),
                                text=[f"{v:.1f}" for v in s["pass_exam"]], textposition="inside",
                                insidetextanchor="start", textfont_color="white",
                                hovertemplate="%{x}: %{y:.1f} findings<extra></extra>"))
         fig.update_layout(title="Real findings (higher = better)")
+        fig.update_xaxes(tickangle=0)
+        fig.update_traces(textangle=0)
         c1.plotly_chart(style(fig, 420), width="stretch")
         fig = go.Figure(go.Bar(x=[ticks[v] for v in s.index], y=s["rate"], marker_color=BLUE,
                                text=[f"{v:.1%}" for v in s["rate"]], textposition="inside",
                                insidetextanchor="start", textfont_color="white",
                                hovertemplate="%{x}: %{y:.1%}<extra></extra>"))
         fig.update_layout(title="False alarms (lower = better)", yaxis_tickformat=".0%")
+        fig.update_xaxes(tickangle=0)
+        fig.update_traces(textangle=0)
         c2.plotly_chart(style(fig, 420), width="stretch")
         st.caption("The thin black lines show how much each version varied across the runs.")
         a, d, b = s.loc["A", "pass_exam"], s.loc["D", "pass_exam"], s.loc["B", "pass_exam"]
@@ -749,6 +802,35 @@ def page_tn():
                "vaccination is better. Read each label.")
     with st.expander(f"Every indicator for {d_name}"):
         st.dataframe(T.drop(columns="gap").round(1), width="stretch", hide_index=True)
+    st.download_button(f"🖨️ Download {d_name} report card (open it, then print or save as PDF)",
+                       report_card_html(d_name, dev_all[me], T), file_name=f"{d_name}_report_card.html",
+                       mime="text/html")
+
+
+def report_card_html(d_name, score, T):
+    """A one-page report card a district health officer could print."""
+    def rows(df):
+        return "".join(f"<tr><td>{html_escape(r['Indicator'])}</td><td>{r['District']:.1f}</td>"
+                       f"<td>{r['Similar districts (median)']:.1f}</td><td>{r['India (median)']:.1f}</td></tr>"
+                       for _, r in df.iterrows())
+    above, below = T.nlargest(7, "gap"), T.nsmallest(7, "gap")
+    head_ = "<tr><th>Indicator</th><th>District</th><th>Similar districts</th><th>India</th></tr>"
+    return f"""<!DOCTYPE html><html><head><meta charset="utf-8"><title>{d_name} report card</title>
+<style>body{{font-family:Segoe UI,Arial,sans-serif;margin:28px;color:#13233f}}
+h1{{margin:0;color:#1b64be}} .sub{{color:#5b6577;margin:4px 0 18px}}
+h2{{font-size:16px;margin:22px 0 6px;padding:6px 10px;border-radius:6px}}
+.up{{background:#fdeee6;color:#a8461b}} .down{{background:#e8f1fd;color:#1b64be}}
+table{{border-collapse:collapse;width:100%;font-size:12.5px}} th,td{{border:1px solid #dfe4ec;padding:5px 8px;text-align:left}}
+th{{background:#f4f7fb}} .note{{font-size:11.5px;color:#5b6577;margin-top:18px}}
+@media print{{body{{margin:12mm}}}}</style></head><body>
+<h1>{d_name}, Tamil Nadu: district health report card</h1>
+<div class="sub">Made by {o.NAME} from NFHS-5 district factsheets (2019-21). Development score: {score:.0%}
+(0% = least developed district in India, 100% = most). Compared with the 50 districts in India most like it in development.</div>
+<h2 class="up">Furthest ABOVE similar districts</h2><table>{head_}{rows(above)}</table>
+<h2 class="down">Furthest BELOW similar districts</h2><table>{head_}{rows(below)}</table>
+<div class="note">Above or below is not automatically good or bad: more anaemia is worse, more vaccination is better.
+Values are percentages unless the indicator says otherwise. District figures describe districts, not individuals.
+Use this to decide what to look at more closely, not as proof of a cause.</div></body></html>"""
 
 
 # ================================================================
@@ -1035,6 +1117,54 @@ def page_age():
                         delta_color="inverse" if lower_better else "normal", help=ind)
 
 
+def page_about():
+    head("ℹ️ About and method", "What this is, where the data comes from, how it works, and what it cannot do.")
+    st.markdown(f"""
+### What is {o.NAME}?
+A computer program that explores India's district health data **by itself**. It picks pairs of health
+numbers, tests whether they move together, checks every result on states it has never seen, and keeps
+a memory of every experiment, including the failures. It was built by three school students for the
+**Times NIE Vista Ideathon**.
+
+### The data
+- **NFHS-5 district factsheets, 2019–21** — the National Family Health Survey, round 5, carried out
+  by the International Institute for Population Sciences (IIPS) for the Ministry of Health and Family
+  Welfare. About **6.37 lakh households** were surveyed.
+- **707 districts**, 36 states and union territories, 104 health indicators.
+- We used a public copy of the factsheets shared on GitHub (repository *SaiSiddhardhaKalla/NFHS*).
+- Only public, combined district figures. **No names, no personal records.**
+
+### How it works
+1. **Clean the data.** We found and fixed six errors, and set aside 18 indicators where hidden zeros
+   meant "not published".
+2. **Ask a question.** Pick two health numbers (86 usable indicators → 3,655 pairs).
+3. **Test it.** Spearman rank correlation: do districts that are high on one tend to be high (or low) on the other?
+4. **Luck check.** Benjamini–Hochberg correction across all tests, so chance findings are removed.
+5. **Strength check.** The link must be at least moderate (|rho| ≥ 0.3).
+6. **Surprise test.** Re-check on 30% of states hidden during discovery.
+7. **Wealth check.** Hold district development (clean fuel, sanitation, electricity, women's schooling) steady.
+8. **Remember.** Every result, and every reason for failure, is saved. Memory learns which kinds of ideas hold up.
+
+### The proof that memory helps
+Four versions each get 600 tests and are judged on exam states none of them saw. Memory that learns finds
+**+71%** more real findings than no memory; only **+9%** comes from not repeating tests, and **+56%** from learning.
+
+### What it cannot do
+- It finds **associations, not causes**. A third factor can explain a link.
+- It works on **districts, not people**. A district average says nothing certain about one person.
+- The data is from **one period (2019–21)**, partly during COVID.
+- Small districts give less exact numbers.
+
+### Team
+Srinivasan V · S V Esakki Roshan · Barath S — Bhaktavatsalam Vidyashram, Chennai.
+The idea is ours; we used AI as a tool to help build the program and materials.
+
+### How to cite
+*{o.NAME}: Autonomous Public Health Knowledge Discovery Engine. Times NIE Vista Ideathon, 2026.
+Data: NFHS-5 district factsheets (2019–21), MoHFW / IIPS.*
+""")
+
+
 # ---------------- NAVIGATION ----------------
 P_TEST = st.Page(page_test, title="Test any pair", icon="🧪", url_path="test-any-pair")
 P_GENDER = st.Page(page_gender, title="Women and men", icon="⚧️", url_path="women-and-men")
@@ -1052,7 +1182,8 @@ nav = st.navigation({
                      st.Page(page_tn, url_path="tamil-nadu", title="Tamil Nadu explorer", icon="📍")],
     "Memory and proof": [st.Page(page_learned, url_path="memory-learned", title="What memory learned", icon="🧠"),
                          P_MEMORY],
-})
+    "About": [st.Page(page_about, url_path="about", title="About and method", icon="ℹ️")],
+}, expanded=True)
 with st.sidebar:
     st.markdown(f"### 🔎 {o.NAME}")
     st.caption("Autonomous Public Health Knowledge Discovery Engine")
