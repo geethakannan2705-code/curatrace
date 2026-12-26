@@ -147,7 +147,7 @@ def style(fig, height=420):
     fig.update_layout(height=height, plot_bgcolor="white", paper_bgcolor="white",
                       font=dict(color=INK, size=13, family="Inter, Segoe UI, sans-serif"),
                       title_font=dict(size=16, color="#13233f"),
-                      margin=dict(l=10, r=10, t=50, b=10), bargap=0.25,
+                      margin=dict(l=10, r=45, t=50, b=10), bargap=0.25,
                       hoverlabel=dict(bgcolor="white", font_color=INK, bordercolor=GRID))
     fig.update_traces(selector=dict(type="bar"), marker_cornerradius=4)
     leg = fig.layout.legend
@@ -327,17 +327,18 @@ def page_overview():
             ("Remember", "learn what works, try again", "#008a17")], 1))
     st.markdown(f'<div class="steps">{steps_html}</div>', unsafe_allow_html=True)
 
-    steps = [("All pairs ORACLE could test", len(mem)),
+    steps = [("All possible pairs", len(mem)),
              ("Not obvious, enough data", len(tested)),
-             ("Passed the luck check (BH)", int((tested["p_disc_adj"] < 0.05).sum())),
-             ("…and at least moderate (|rho| ≥ 0.3)", int(mem["label"].isin(["Supported", "Validated"]).sum())),
+             ("Passed the luck check", int((tested["p_disc_adj"] < 0.05).sum())),
+             ("…and moderate or stronger", int(mem["label"].isin(["Supported", "Validated"]).sum())),
              ("…and held on hidden states", len(validated))]
     if n_survive is not None:
-        steps.append(("…and survive the development check*", n_survive))
+        steps.append(("…and survive wealth check*", n_survive))
     ramp = ["#b5d5f8", "#84b9f3", "#5aa1ef", "#338ced", "#1b64be", "#0f4a94"][-len(steps):]
     fig = go.Figure(go.Bar(x=[s[1] for s in steps], y=[s[0] for s in steps], orientation="h",
                            marker_color=ramp, text=[f"{s[1]:,}" for s in steps],
-                           textposition="outside", cliponaxis=False,
+                           textposition=["inside" if s[1] > len(mem) * 0.4 else "outside" for s in steps],
+                           insidetextanchor="end", cliponaxis=False,
                            hovertemplate="%{y}: %{x:,}<extra></extra>"))
     fig.update_yaxes(autorange="reversed")
     fig.update_xaxes(range=[0, len(mem) * 1.1])
@@ -421,7 +422,7 @@ def page_surprises():
         surv = d[d["verdict"] == "Survives development check"].copy()
         surv["kept"] = surv["rho_partial"].abs()
         top = surv.sort_values("kept", ascending=False).head(15).iloc[::-1]
-        names = [f"{card_id(i)} · {short(a, 34)} ↔ {short(b, 34)}"
+        names = [f"{card_id(i)} · {short(a, 36)}<br>↔ {short(b, 36)}"
                  for i, a, b in zip(top["id"], top["x"], top["y"])]
         fig = go.Figure()
         for _, (nm, a, b) in enumerate(zip(names, top["rho_disc"].abs(), top["rho_partial"].abs())):
@@ -437,7 +438,8 @@ def page_surprises():
         fig.update_layout(title="Strongest links that survive the development check",
                           xaxis_title="Strength of link (|rho|)", legend=dict(orientation="h", y=1.08),
                           xaxis_range=[0, top["rho_disc"].abs().max() + 0.05])
-        st.plotly_chart(style(fig, 560), width="stretch")
+        fig.update_yaxes(tickfont=dict(size=11))
+        st.plotly_chart(style(fig, 760), width="stretch")
         c1, c2 = st.columns(2)
         c1.metric("Survive", f"{len(surv)} of {len(d)}")
         c2.metric("Explained by development", f"{len(d) - len(surv)} of {len(d)}")
@@ -515,18 +517,19 @@ def page_memory():
         st.markdown("Every version gets **600 tests**. They are judged on **exam states none of them "
                     f"ever saw**. Average of {abc['seed'].nunique()} runs.")
         c1, c2 = st.columns(2)
-        fig = go.Figure(go.Bar(x=[names[v] for v in s.index], y=s["pass_exam"], marker_color=BLUE,
+        ticks = {"A": "A<br>no memory", "D": "D<br>no repeats", "B": "B<br>learns", "C": "C<br>learns + checks"}
+        fig = go.Figure(go.Bar(x=[ticks[v] for v in s.index], y=s["pass_exam"], marker_color=BLUE,
                                error_y=dict(type="data", array=s["sd"], color=INK2, thickness=1.5),
                                text=[f"{v:.1f}" for v in s["pass_exam"]], textposition="inside",
                                insidetextanchor="start", textfont_color="white",
                                hovertemplate="%{x}: %{y:.1f} findings<extra></extra>"))
-        fig.update_layout(title="Findings that pass the final exam (higher is better)")
+        fig.update_layout(title="Real findings (higher = better)")
         c1.plotly_chart(style(fig, 420), width="stretch")
-        fig = go.Figure(go.Bar(x=[names[v] for v in s.index], y=s["rate"], marker_color=BLUE,
+        fig = go.Figure(go.Bar(x=[ticks[v] for v in s.index], y=s["rate"], marker_color=BLUE,
                                text=[f"{v:.1%}" for v in s["rate"]], textposition="inside",
                                insidetextanchor="start", textfont_color="white",
                                hovertemplate="%{x}: %{y:.1%}<extra></extra>"))
-        fig.update_layout(title="False alarm rate (lower is better)", yaxis_tickformat=".0%")
+        fig.update_layout(title="False alarms (lower = better)", yaxis_tickformat=".0%")
         c2.plotly_chart(style(fig, 420), width="stretch")
         st.caption("The thin black lines show how much each version varied across the runs.")
         a, d, b = s.loc["A", "pass_exam"], s.loc["D", "pass_exam"], s.loc["B", "pass_exam"]
@@ -923,9 +926,8 @@ def page_gender():
                           legend=dict(orientation="h", y=1.12, x=0), yaxis=dict(autorange="reversed"))
         return style(fig, 430)
 
-    c1, c2 = st.columns(2)
-    c1.plotly_chart(dumbbell(data, "India"), width="stretch")
-    c2.plotly_chart(dumbbell(sub, chosen), width="stretch")
+    st.plotly_chart(dumbbell(data, "India (median district)"), width="stretch")
+    st.plotly_chart(dumbbell(sub, f"{chosen} (median district)"), width="stretch")
 
     st.markdown("#### Look closer at one measure")
     name = st.selectbox("Measure", [g[0] for g in GENDER])
@@ -1034,21 +1036,21 @@ def page_age():
 
 
 # ---------------- NAVIGATION ----------------
-P_TEST = st.Page(page_test, title="Test any pair", icon="🧪")
-P_GENDER = st.Page(page_gender, title="Women and men", icon="⚧️")
-P_AGE = st.Page(page_age, title="Age groups", icon="👨‍👩‍👧")
-P_MEMORY = st.Page(page_memory, title="Does memory help?", icon="🏁")
+P_TEST = st.Page(page_test, title="Test any pair", icon="🧪", url_path="test-any-pair")
+P_GENDER = st.Page(page_gender, title="Women and men", icon="⚧️", url_path="women-and-men")
+P_AGE = st.Page(page_age, title="Age groups", icon="👨‍👩‍👧", url_path="age-groups")
+P_MEMORY = st.Page(page_memory, title="Does memory help?", icon="🏁", url_path="does-memory-help")
 nav = st.navigation({
     "Discoveries": [st.Page(page_overview, title="Overview", icon="📊", default=True),
-                    st.Page(page_explore, title="Explore a finding", icon="🔬"),
-                    st.Page(page_surprises, title="Real surprises", icon="💡"),
-                    st.Page(page_failures, title="Failures explained", icon="🕵️")],
+                    st.Page(page_explore, url_path="explore", title="Explore a finding", icon="🔬"),
+                    st.Page(page_surprises, url_path="real-surprises", title="Real surprises", icon="💡"),
+                    st.Page(page_failures, url_path="failures", title="Failures explained", icon="🕵️")],
     "Live lab": [P_TEST,
-                 st.Page(page_whatif, title="What if?", icon="🎚️")],
-    "Health atlas": [st.Page(page_issues, title="Health issues", icon="🩺"),
+                 st.Page(page_whatif, url_path="what-if", title="What if?", icon="🎚️")],
+    "Health atlas": [st.Page(page_issues, url_path="health-issues", title="Health issues", icon="🩺"),
                      P_GENDER, P_AGE,
-                     st.Page(page_tn, title="Tamil Nadu explorer", icon="📍")],
-    "Memory and proof": [st.Page(page_learned, title="What memory learned", icon="🧠"),
+                     st.Page(page_tn, url_path="tamil-nadu", title="Tamil Nadu explorer", icon="📍")],
+    "Memory and proof": [st.Page(page_learned, url_path="memory-learned", title="What memory learned", icon="🧠"),
                          P_MEMORY],
 })
 with st.sidebar:
