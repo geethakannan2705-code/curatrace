@@ -14,10 +14,14 @@
 #    3. The A/B/C proof has a new Version D (never repeats, but does not
 #       learn). It shows how much of the gain comes from LEARNING.
 #    4. The program name is one setting (NAME), easy to change later.
+#  Version 3 adds: development check, failure detective (option 7), and
+#    change over time: NFHS-4 -> NFHS-5 links and an NFHS-6 retest (option 9).
 # ================================================================
 
 import os
+import re
 import html
+import difflib
 import random
 import sqlite3
 from datetime import datetime
@@ -45,6 +49,13 @@ CARDS_TXT  = os.path.join(FOLDER, "evidence_cards.txt")
 CARDS_HTML = os.path.join(FOLDER, "evidence_cards.html")
 ABC_CSV  = os.path.join(FOLDER, "abc_results.csv")
 URL      = "https://raw.githubusercontent.com/SaiSiddhardhaKalla/NFHS/main/India.csv"
+
+# NFHS-6 (2023-24) district fact sheets, PROVISIONAL. Values were parsed from the
+# official IIPS fact sheet PDFs by N. K. Patra (github.com/nabinpatra007).
+NFHS6    = os.path.join(FOLDER, "nfhs6_district.csv")
+URL6     = ("https://raw.githubusercontent.com/nabinpatra007/nfhs6-district-data-india/"
+            "main/data/all_india_nfhs6_district.csv")
+MIN_CHANGE = 0.2      # smallest link we care about between CHANGES (changes are noisier)
 
 DATASET  = "NFHS-5 district factsheets"
 PERIOD   = "2019-21"
@@ -579,6 +590,182 @@ def deeper_checks():
 
 
 # ================================================================
+#  PART 8: CHANGE OVER TIME  (NFHS-4 2015-16 -> NFHS-5 2019-21 -> NFHS-6 2023-24)
+#   8a. Changing together: did districts that improved in one thing also
+#       improve in another between NFHS-4 and NFHS-5?
+#   8b. NFHS-6 retest: do the NFHS-5 findings hold again on brand-new data?
+#       ("a failed idea is not false forever": failures get a second chance)
+# ================================================================
+def load_nfhs4():
+    """NFHS-4 values for the same districts (from the NFHS-5 district fact sheets).
+    A 0 means 'no comparable NFHS-4 value' (for example a new district)."""
+    raw = clean_names(pd.read_csv(RAW, low_memory=False))
+    merged = "Dadra & Nagar Haveli and Daman & Diu"
+    raw["State"] = raw["State"].replace({"Dadra & Nagar Haveli": merged, "Daman & Diu": merged})
+    wrong = (raw["District"] == "Sahibganj") & raw["DISTRICT"].astype(str).str.startswith("Saraikela")
+    raw.loc[wrong, "District"] = "Saraikela-Kharsawan"
+    alcohol = "Men age 15 years and above who consume alcohol (%)"
+    rows = raw[(raw["District"] == "Surajpur") & (raw["Indicator"] == alcohol)]
+    if len(rows) == 2:
+        raw.loc[rows.index[0], "District"] = "Sukma"
+    raw = raw[raw["District"] != "Data Not Available"]
+    wide = raw.pivot_table(index=["State", "District"], columns="Indicator", values="NFHS 4",
+                           aggfunc="first").reset_index()
+    return wide.replace(0, np.nan)
+
+
+def _key(name):
+    """Indicator name -> simple key, so 'weight-for-height)14 (%)' matches 'weight for height) (%)'."""
+    s = str(name).lower().replace("fo rheight", "for height")
+    s = re.sub(r"(?<=[a-z)])\d{1,2}(?=\s*[(,]|\s*$)", "", s)   # footnote numbers
+    s = re.sub(r",\s*\d{1,2}(?=\s*\()", "", s)
+    return re.sub(r"[^a-z0-9]", "", s)
+
+
+def nfhs6_mapping(indicators, n6):
+    """Match each NFHS-5 indicator to its NFHS-6 twin (same wording, same sex)."""
+    six = n6.drop_duplicates(["category", "indicator"])[["category", "indicator"]]
+    cands = []
+    for _, r in six.iterrows():
+        sex = r["category"].strip().lower() if r["category"].strip().lower() in ("women", "men") else ""
+        cands.append((sex, _key(r["indicator"]), r["indicator"]))
+    best = {}
+    for ind in indicators:
+        sex, name = "", ind
+        for word, tag in (("Female ", "women"), ("Male ", "men")):
+            if ind.startswith(word):
+                sex, name = tag, ind[len(word):]
+        k5 = _key(name)
+        if k5.startswith("elevatedbloodpressureortakingmedicine"):
+            k5 = "elevatedbloodpressuresystolic"
+        for csex, k6, orig in cands:
+            if csex != sex:
+                continue
+            ok = k5 == k6 or (len(k5) >= 25 and k6.startswith(k5[:45])) or (len(k6) >= 25 and k5.startswith(k6[:45]))
+            if ok:
+                score = difflib.SequenceMatcher(None, k5, k6).ratio()
+                if ind not in best or score > best[ind][1]:
+                    best[ind] = ((csex, k6), score)
+    # one NFHS-6 indicator may belong to only one NFHS-5 indicator: keep the closest
+    owner = {}
+    for ind, (target, score) in best.items():
+        if target not in owner or score > best[owner[target]][1]:
+            owner[target] = ind
+    return {ind: target for target, ind in owner.items()}
+
+
+def load_nfhs6(indicators=None):
+    """NFHS-6 district table with columns named like NFHS-5, plus the mapping used."""
+    if not os.path.exists(NFHS6):
+        print("Downloading NFHS-6 (provisional) district data...")
+        pd.read_csv(URL6).to_csv(NFHS6, index=False)
+    n6 = pd.read_csv(NFHS6)
+    if indicators is None:
+        indicators = [c for c in pd.read_csv(READY, nrows=1).columns if c not in ("State", "District")]
+    mapping = nfhs6_mapping(indicators, n6)
+    n6["sex"] = n6["category"].str.strip().str.lower().where(
+        n6["category"].str.strip().str.lower().isin(["women", "men"]), "")
+    n6["key"] = n6["indicator"].map(_key)
+    rev = {target: ind for ind, target in mapping.items()}
+    n6["ind5"] = [rev.get((sx, k)) for sx, k in zip(n6["sex"], n6["key"])]
+    n6 = n6.dropna(subset=["ind5"])
+    wide = n6.pivot_table(index=["state", "district"], columns="ind5", values="nfhs6_value",
+                          aggfunc="first").reset_index()
+    wide = wide.rename(columns={"state": "State", "district": "District"})
+    for c in wide.columns[2:]:
+        wide[c] = pd.to_numeric(wide[c], errors="coerce").astype(float)
+    wide = wide.replace(0, np.nan)
+    return wide, mapping
+
+
+def time_checks():
+    title("PART 8: CHANGE OVER TIME (NFHS-4 -> NFHS-5 -> NFHS-6)")
+    con = open_memory()
+    mem = pd.read_sql("SELECT * FROM experiments WHERE dataset = ?", con, params=(DATASET,))
+    if mem.empty:
+        con.close()
+        print("Memory is empty - run some research sessions first (option 2).")
+        return
+    data, indicators, topic = load_all()
+
+    # ---------- 8a. Changing together (NFHS-4 -> NFHS-5) ----------
+    n4 = load_nfhs4()
+    both = data.merge(n4, on=["State", "District"], suffixes=("", "__4"))
+    change = pd.DataFrame({"State": both["State"], "District": both["District"]})
+    for ind in indicators:
+        if ind + "__4" in both.columns:
+            change[ind] = both[ind] - both[ind + "__4"]
+    usable = [c for c in indicators if c in change.columns and change[c].notna().sum() >= 300]
+    print(f"NFHS-4 -> NFHS-5: {len(usable)} indicators have a comparable change in 300+ districts")
+    disc, hold = split_states(change, [0.7, 0.3])
+    rows = []
+    for x, y in combinations(usable, 2):
+        if is_obvious(x, y, topic):
+            continue
+        a = disc[[x, y]].dropna()
+        if len(a) < 100:
+            continue
+        rho, p = stats.spearmanr(a[x], a[y])
+        b = hold[[x, y]].dropna()
+        rh, ph = stats.spearmanr(b[x], b[y]) if len(b) >= MIN_HOLD else (0.0, 1.0)
+        rows.append([x, y, topic.get(x), topic.get(y), len(a), float(rho), float(p),
+                     len(b), float(rh), float(ph)])
+    ch = pd.DataFrame(rows, columns=["x", "y", "topic_x", "topic_y", "n_disc", "rho_disc", "p_disc",
+                                     "n_hold", "rho_hold", "p_hold"])
+    ch["p_disc_adj"] = multipletests(ch["p_disc"], method="fdr_bh")[1]
+    strong = (ch["p_disc_adj"] < 0.05) & (ch["rho_disc"].abs() >= MIN_CHANGE)
+    held = strong & (np.sign(ch["rho_hold"]) == np.sign(ch["rho_disc"])) & (ch["p_hold"] < 0.05) & \
+        (ch["rho_hold"].abs() >= MIN_CHANGE / 2)
+    ch["verdict"] = np.select([held, strong], ["Validated change link", "Failed on hidden states"],
+                              "Not a change link")
+    ch.to_sql("change_links", con, if_exists="replace", index=False)
+    print(f"  pairs of changes tested: {len(ch)}")
+    print(f"  passed luck check + strength (|rho| >= {MIN_CHANGE}): {int(strong.sum())}")
+    print(f"  validated on hidden states: {int(held.sum())}")
+
+    # ---------- 8b. NFHS-6 retest ----------
+    n6, mapping = load_nfhs6(indicators)
+    print(f"\nNFHS-6 (provisional): {len(n6)} districts, {len(mapping)} of {len(indicators)} "
+          "indicators matched to NFHS-5")
+    pd.DataFrame([(k, v[0], v[1]) for k, v in mapping.items()],
+                 columns=["nfhs5_indicator", "nfhs6_sex", "nfhs6_key"]).to_sql(
+        "nfhs6_mapping", con, if_exists="replace", index=False)
+    tested = mem[mem["p_disc"].notna()]
+    keep = tested[tested["label"].isin(["Validated", "Supported"])]
+    rows = []
+    for _, r in keep.iterrows():
+        if r["x"] not in n6.columns or r["y"] not in n6.columns:
+            continue
+        t = n6[[r["x"], r["y"]]].apply(pd.to_numeric, errors="coerce").dropna()
+        if len(t) < 100 or t[r["x"]].nunique() < 3 or t[r["y"]].nunique() < 3:
+            continue
+        rho6, p6 = stats.spearmanr(t[r["x"]], t[r["y"]])
+        rows.append([int(r["id"]), r["label"], len(t), float(rho6), float(p6), float(r["rho_disc"])])
+    rt = pd.DataFrame(rows, columns=["id", "label_nfhs5", "n6", "rho6", "p6", "rho_nfhs5"])
+    if not rt.empty:
+        rt["p6_adj"] = multipletests(rt["p6"], method="fdr_bh")[1]
+        again = (np.sign(rt["rho6"]) == np.sign(rt["rho_nfhs5"])) & (rt["p6_adj"] < 0.05) & \
+            (rt["rho6"].abs() >= MIN_RHO / 2)
+        rt["verdict"] = np.where(rt["label_nfhs5"] == "Validated",
+                                 np.where(again, "Held again in NFHS-6", "Did not hold in NFHS-6"),
+                                 np.where(again, "Second chance: holds in NFHS-6", "Still fails in NFHS-6"))
+    rt.to_sql("nfhs6_retest", con, if_exists="replace", index=False)
+    con.commit()
+    con.close()
+    if rt.empty:
+        print("No findings could be retested.")
+        return
+    v = rt["verdict"].value_counts()
+    nv = int((rt["label_nfhs5"] == "Validated").sum())
+    nf = len(rt) - nv
+    print(f"  validated NFHS-5 findings retested on NFHS-6: {nv}")
+    print(f"    held again: {v.get('Held again in NFHS-6', 0)}   did not hold: {v.get('Did not hold in NFHS-6', 0)}")
+    print(f"  failed NFHS-5 findings given a second chance: {nf}")
+    print(f"    now hold: {v.get('Second chance: holds in NFHS-6', 0)}   still fail: {v.get('Still fails in NFHS-6', 0)}")
+    print("\nSaved in memory: tables change_links, nfhs6_retest, nfhs6_mapping")
+
+
+# ================================================================
 #  PART 6: DASHBOARD (opens in your web browser)
 # ================================================================
 def open_dashboard():
@@ -762,6 +949,7 @@ def run_everything():
             break
         research_session()
     deeper_checks()
+    time_checks()
     evidence_cards()
     abc_experiment()
 
@@ -782,6 +970,7 @@ def menu():
         print(" 6. Reset memory (delete oracle_memory.db)")
         print(" 7. Deeper checks (development check + failure detective)")
         print(" 8. Open the dashboard in your browser")
+        print(" 9. Change over time (NFHS-4 -> NFHS-5 -> NFHS-6 retest)")
         print(" 0. Exit")
         choice = input("Choose: ").strip()
         if choice == "1":
@@ -802,6 +991,8 @@ def menu():
             deeper_checks()
         elif choice == "8":
             open_dashboard()
+        elif choice == "9":
+            time_checks()
         elif choice == "0":
             print("Goodbye!")
             break

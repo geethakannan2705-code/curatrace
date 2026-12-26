@@ -211,6 +211,7 @@ def hero():
   <span class="chip"><b>{n_survive if n_survive is not None else "-"}</b> survive the wealth check</span>
   <span class="chip"><b>{len(failed)}</b> failures explained</span>
   <span class="chip">NFHS-5 · 707 districts · 2019-21</span>
+  <span class="chip">🆕 Re-tested on NFHS-6 (2023-24)</span>
   <span class="chip">Associations, never causes</span>
 </div>""", unsafe_allow_html=True)
 
@@ -218,12 +219,14 @@ def hero():
 SECTIONS = {  # page title -> (section, colour, light background)
     "Discoveries": ("#1b64be", "#e8f1fd"), "Live lab": ("#d6457f", "#fde9f1"),
     "Health atlas": ("#00a888", "#e3f8f3"), "Memory and proof": ("#e76624", "#fdeee6"),
-    "About": ("#5b4bdb", "#eeebfd")}
+    "Time machine": ("#7a5af8", "#f0ecfe"), "About": ("#5b4bdb", "#eeebfd")}
 PAGE_SECTION = {"Overview": "Discoveries", "Explore a finding": "Discoveries", "Real surprises": "Discoveries",
                 "Failures explained": "Discoveries", "Test any pair": "Live lab", "What if?": "Live lab",
                 "Health issues": "Health atlas", "Women and men": "Health atlas", "Age groups": "Health atlas",
                 "Tamil Nadu explorer": "Health atlas", "What memory learned": "Memory and proof",
-                "Does memory help?": "Memory and proof", "About and method": "About"}
+                "Does memory help?": "Memory and proof", "Trends 2015": "Time machine",
+                "Changing together": "Time machine", "NFHS-6 retest": "Time machine",
+                "About and method": "About"}
 HOW_TO_READ = {
     "Overview": "Each bar is one stage of checking. ORACLE starts with every possible pair of health "
                 "numbers and keeps only the links that pass every test.",
@@ -247,6 +250,14 @@ HOW_TO_READ = {
                            "development. Orange = above them, blue = below them.",
     "What memory learned": "Longer bar = that kind of idea held up more often. This is what ORACLE "
                            "learns and uses to choose its next ideas.",
+    "Trends 2015": "Each line is one survey round: <b>NFHS-4 (2015–16)</b>, <b>NFHS-5 (2019–21)</b> and "
+                   "<b>NFHS-6 (2023–24, provisional)</b>. <b>Blue</b> = India's typical district, "
+                   "<b>orange</b> = the state you chose.",
+    "Changing together": "Each dot is one district. Across: how much the first number <b>changed</b> from "
+                         "2015–16 to 2019–21. Up: how much the second number changed. A slope means districts "
+                         "that improved in one also changed in the other.",
+    "NFHS-6 retest": "<b>Green</b> = the NFHS-5 finding showed up again in brand-new NFHS-6 data. "
+                     "<b>Red</b> = it did not. Dots near the diagonal line = same strength both times.",
     "Does memory help?": "Taller bars on the left chart are better. Shorter bars on the right chart are better. "
                          "Press <b>Start the race</b> to watch the versions compete live.",
 }
@@ -1117,6 +1128,205 @@ def page_age():
                         delta_color="inverse" if lower_better else "normal", help=ind)
 
 
+# ---------------- TIME MACHINE (NFHS-4 -> NFHS-5 -> NFHS-6) ----------------
+PROVISIONAL = ('<div class="note">⚠️ <b>NFHS-6 (2023–24) numbers are provisional.</b> They come from the '
+               'official IIPS district fact sheets, read into a table by an independent researcher. '
+               'A few indicators (for example anaemia, clean fuel and sanitation) are not in it yet.</div>')
+
+
+@st.cache_data
+def time_tables():
+    """Change-over-time results from memory; worked out once if they are missing."""
+    def read():
+        con = sqlite3.connect(o.DB)
+        try:
+            return (pd.read_sql("SELECT * FROM change_links", con),
+                    pd.read_sql("SELECT * FROM nfhs6_retest", con))
+        finally:
+            con.close()
+    try:
+        return read()
+    except Exception:
+        o.time_checks()
+        return read()
+
+
+@st.cache_data
+def three_rounds():
+    """Long table: State, District, indicator, round, value (NFHS-4, NFHS-5, NFHS-6)."""
+    n4 = o.load_nfhs4()
+    n6, _ = o.load_nfhs6(indicators)
+    parts = []
+    for name, t in (("NFHS-4\n2015–16", n4), ("NFHS-5\n2019–21", data), ("NFHS-6\n2023–24", n6)):
+        cols = [c for c in indicators if c in t.columns]
+        lg = t[["State", "District"] + cols].melt(["State", "District"], var_name="indicator", value_name="value")
+        lg["round"] = name.replace("\n", " ")
+        parts.append(lg.dropna(subset=["value"]))
+    return pd.concat(parts, ignore_index=True)
+
+
+@st.cache_data
+def change_table():
+    n4 = o.load_nfhs4()
+    both = data.merge(n4, on=["State", "District"], suffixes=("", "__4"))
+    out = both[["State", "District"]].copy()
+    for ind in indicators:
+        if ind + "__4" in both.columns:
+            out[ind] = both[ind] - both[ind + "__4"]
+    return out
+
+
+ROUNDS = ["NFHS-4 2015–16", "NFHS-5 2019–21", "NFHS-6 2023–24"]
+
+
+def page_trends():
+    head("📈 Trends 2015 → 2024", "Three survey rounds, about four years apart: how have India's districts changed?")
+    st.markdown(PROVISIONAL, unsafe_allow_html=True)
+    lg = three_rounds()
+    have = lg.groupby("indicator")["round"].nunique()
+    full = [i for i in indicators if have.get(i, 0) == 3]
+    groups = {}
+    for ind in full:
+        groups.setdefault(topic.get(ind, "Other"), []).append(ind)
+    c1, c2 = st.columns([2, 1])
+    default = next((i for i in full if "stunted" in i.lower()), full[0])
+    pick = c1.selectbox(f"Health number ({len(full)} are in all three rounds)", full,
+                        index=full.index(default), format_func=lambda i: short(i, 110))
+    with c2:
+        chosen = state_pick("trend_state")
+    t = lg[lg["indicator"] == pick]
+    india = t.groupby("round")["value"].median().reindex(ROUNDS)
+    st_ = t[t["State"] == chosen].groupby("round")["value"].median().reindex(ROUNDS)
+    fig = go.Figure()
+    for nm, ser, col, sym in (("India (median district)", india, BLUE, "circle"),
+                              (f"{chosen} (median district)", st_, ORANGE, "diamond")):
+        fig.add_trace(go.Scatter(x=[r.replace(" ", "<br>") for r in ROUNDS], y=ser.values, name=nm,
+                                 mode="lines+markers+text", line=dict(color=col, width=2),
+                                 marker=dict(size=12, symbol=sym, color=col, line=dict(color="white", width=2)),
+                                 text=[f"{v:.1f}" if pd.notna(v) else "" for v in ser.values],
+                                 textposition="top center", hovertemplate="%{x}: %{y:.1f}<extra>" + nm + "</extra>"))
+    fig.update_layout(title=short(pick, 90), yaxis_title="Value", yaxis_rangemode="tozero",
+                      legend=dict(orientation="h", y=1.12, x=0))
+    st.plotly_chart(style(fig, 440), width="stretch")
+    if india.notna().all():
+        d1, d2 = india.iloc[1] - india.iloc[0], india.iloc[2] - india.iloc[1]
+        way = lambda d: "rose" if d > 0 else "fell"
+        msg = (f"For India's typical district this number {way(d1)} by <b>{abs(d1):.1f}</b> from 2015–16 to "
+               f"2019–21, then {way(d2)} by <b>{abs(d2):.1f}</b> by 2023–24.")
+        if st_.notna().all():
+            msg += f" In {chosen} it went {st_.iloc[0]:.1f} → {st_.iloc[1]:.1f} → {st_.iloc[2]:.1f}."
+        takeaway(msg)
+    st.markdown("#### 🏃 Which numbers moved the most? (India's typical district, 2015–16 → 2023–24)")
+    med_ = lg[lg["indicator"].isin(full) & lg["indicator"].map(is_pct)].groupby(["indicator", "round"])[
+        "value"].median().unstack()[ROUNDS]
+    med_["change"] = med_[ROUNDS[2]] - med_[ROUNDS[0]]
+    top = pd.concat([med_.nsmallest(8, "change"), med_.nlargest(8, "change")]).drop_duplicates()
+    top = top.sort_values("change")
+    fig = go.Figure(go.Bar(x=top["change"], y=[short(i, 60) for i in top.index], orientation="h",
+                           marker_color=[BLUE if v > 0 else ORANGE for v in top["change"]],
+                           text=[f"{v:+.1f}" for v in top["change"]], textposition="outside", cliponaxis=False,
+                           customdata=top.index, hovertemplate="%{customdata}<br>%{x:+.1f} points<extra></extra>"))
+    fig.add_vline(x=0, line_color=INK2)
+    fig.update_layout(title="Biggest rises (blue) and falls (orange), in percentage points", showlegend=False,
+                      yaxis=dict(tickfont=dict(size=11)))
+    st.plotly_chart(style(fig, 620), width="stretch")
+    st.markdown('<div class="note">A rise is not always good news: for example, a rise in overweight or high '
+                'blood sugar is a warning. Read each indicator\'s name.</div>', unsafe_allow_html=True)
+
+
+def page_change():
+    head("🔗 Changing together", "Between 2015–16 and 2019–21, did districts that improved in one thing also change in another?")
+    ch, _ = time_tables()
+    good = ch[ch["verdict"] == "Validated change link"].copy()
+    kpi_row([("🔁", f"{len(ch):,}", "Pairs of changes tested", "NFHS-4 → NFHS-5, same districts", "#7a5af8"),
+             ("🎯", f"{(ch['verdict'] != 'Not a change link').sum():,}", "Passed luck + strength",
+              f"|rho| ≥ {o.MIN_CHANGE}", "#1b64be"),
+             ("✅", f"{len(good):,}", "Validated", "held on hidden states", "#00a888")])
+    st.markdown("A link between **levels** can be an old pattern. A link between **changes** is closer to a "
+                "story: *where one thing got better, did another one move too?* It is still not proof of cause.")
+    good["s"] = good["rho_disc"].abs()
+    good = good.sort_values("s", ascending=False)
+    labels = {f"{k}. {short(r.x, 48)}  ↔  {short(r.y, 48)}   (rho {r.rho_disc:+.2f})": i
+              for k, (i, r) in enumerate(zip(good.index, good.itertuples()), 1)}
+    pick = st.selectbox(f"Choose one of {len(labels)} validated change links", list(labels))
+    r = good.loc[labels[pick]]
+    c = change_table()[["State", "District", r["x"], r["y"]]].dropna()
+    tn = c["State"] == "Tamil Nadu"
+    fig = go.Figure()
+    fig.add_trace(go.Scatter(x=c.loc[~tn, r["x"]], y=c.loc[~tn, r["y"]], mode="markers", name="Other districts",
+                             marker=dict(color=BLUE, size=7, opacity=.55),
+                             text=c.loc[~tn, "District"] + ", " + c.loc[~tn, "State"],
+                             hovertemplate="%{text}<br>change: %{x:+.1f}, %{y:+.1f}<extra></extra>"))
+    fig.add_trace(go.Scatter(x=c.loc[tn, r["x"]], y=c.loc[tn, r["y"]], mode="markers", name="Tamil Nadu",
+                             marker=dict(color=ORANGE, size=9, line=dict(color="white", width=1)),
+                             text=c.loc[tn, "District"],
+                             hovertemplate="%{text}<br>change: %{x:+.1f}, %{y:+.1f}<extra></extra>"))
+    fig.add_hline(y=0, line_color=GREY); fig.add_vline(x=0, line_color=GREY)
+    fig.update_layout(xaxis_title="Change in " + short(r["x"], 60), yaxis_title="Change in " + short(r["y"], 45),
+                      title="Change from 2015–16 to 2019–21, one dot per district",
+                      legend=dict(orientation="h", y=1.1, x=0))
+    st.plotly_chart(style(fig, 500), width="stretch")
+    way = "also tended to rise" if r["rho_disc"] > 0 else "tended to fall"
+    takeaway(f"Where <i>{short(r['x'], 70).lower()}</i> rose most, <i>{short(r['y'], 70).lower()}</i> {way} "
+             f"(rho {r['rho_disc']:+.2f} in discovery states, {r['rho_hold']:+.2f} in hidden states).")
+    with st.expander("See every validated change link"):
+        st.dataframe(good[["x", "y", "rho_disc", "rho_hold", "n_disc", "n_hold"]].round(2),
+                     width="stretch", hide_index=True)
+
+
+def page_retest():
+    head("🔁 NFHS-6 retest", "The real test of a discovery: does it show up again in a brand-new survey?")
+    st.markdown(PROVISIONAL, unsafe_allow_html=True)
+    _, rt = time_tables()
+    if rt.empty:
+        st.warning("No findings could be retested.")
+        return
+    rt = rt.merge(mem[["id", "x", "y"]], on="id")
+    v = rt["verdict"].value_counts()
+    nv = int((rt["label_nfhs5"] == "Validated").sum())
+    held = int(v.get("Held again in NFHS-6", 0))
+    sc = int(v.get("Second chance: holds in NFHS-6", 0))
+    kpi_row([("🔁", f"{nv}", "Validated findings retested", "both numbers are in NFHS-6", "#7a5af8"),
+             ("✅", f"{held}", "Held again", f"{held / max(nv, 1):.0%} of them, on 2023–24 data", "#00a888"),
+             ("❌", f"{nv - held}", "Did not hold", "kept on record, never hidden", "#d6457f"),
+             ("🌱", f"{sc} of {len(rt) - nv}", "Second chances", "failed in NFHS-5, hold in NFHS-6", "#e76624")])
+    st.markdown(f"{o.NAME} made its discoveries on **NFHS-5 (2019–21)**. NFHS-6 was collected **later, by "
+                "different survey teams, from different households**. If a finding shows up again, it was not "
+                "a fluke of one survey.")
+    colour = rt["verdict"].map({"Held again in NFHS-6": GOOD, "Did not hold in NFHS-6": BAD,
+                                "Second chance: holds in NFHS-6": ORANGE, "Still fails in NFHS-6": GREY})
+    fig = go.Figure()
+    for verdict, col in (("Held again in NFHS-6", GOOD), ("Did not hold in NFHS-6", BAD),
+                         ("Second chance: holds in NFHS-6", ORANGE), ("Still fails in NFHS-6", GREY)):
+        t = rt[rt["verdict"] == verdict]
+        if t.empty:
+            continue
+        fig.add_trace(go.Scatter(x=t["rho_nfhs5"], y=t["rho6"], mode="markers", name=f"{verdict} ({len(t)})",
+                                 marker=dict(color=col, size=9, line=dict(color="white", width=1)),
+                                 text=[f"{card_id(i)}: {short(a, 40)} ↔ {short(b, 40)}"
+                                       for i, a, b in zip(t["id"], t["x"], t["y"])],
+                                 hovertemplate="%{text}<br>NFHS-5 %{x:+.2f} → NFHS-6 %{y:+.2f}<extra></extra>"))
+    fig.add_trace(go.Scatter(x=[-1, 1], y=[-1, 1], mode="lines", line=dict(color=GREY, dash="dot"),
+                             showlegend=False, hoverinfo="skip"))
+    fig.update_layout(title="Link strength in NFHS-5 (across) vs NFHS-6 (up)", xaxis_title="rho in NFHS-5",
+                      yaxis_title="rho in NFHS-6", xaxis_range=[-1, 1], yaxis_range=[-1, 1],
+                      legend=dict(orientation="h", y=1.14, x=0))
+    st.plotly_chart(style(fig, 560), width="stretch")
+    takeaway(f"<b>{held} of {nv}</b> validated findings came back in a survey carried out years later. "
+             f"And <b>{sc}</b> ideas that failed before now hold — so {o.NAME} keeps failures and re-tests them, "
+             "instead of throwing them away.")
+    pick = st.selectbox("Look up one finding", rt["id"].map(card_id) + "  ·  " + rt["x"].map(lambda a: short(a, 45))
+                        + "  ↔  " + rt["y"].map(lambda b: short(b, 45)))
+    r = rt.iloc[list(rt["id"].map(card_id) + "  ·  " + rt["x"].map(lambda a: short(a, 45)) + "  ↔  "
+                     + rt["y"].map(lambda b: short(b, 45))).index(pick)]
+    st.markdown(f"**{r['verdict']}** — NFHS-5 rho {r['rho_nfhs5']:+.2f} ({r['label_nfhs5']}), "
+                f"NFHS-6 rho {r['rho6']:+.2f} across {int(r['n6'])} districts.")
+    with st.expander("See every retested finding"):
+        st.dataframe(rt.assign(ID=rt["id"].map(card_id))[["ID", "x", "y", "label_nfhs5", "rho_nfhs5", "rho6",
+                                                          "n6", "verdict"]].round(2),
+                     width="stretch", hide_index=True)
+
+
 def page_about():
     head("ℹ️ About and method", "What this is, where the data comes from, how it works, and what it cannot do.")
     st.markdown(f"""
@@ -1132,6 +1342,10 @@ a memory of every experiment, including the failures. It was built by three scho
   Welfare. About **6.37 lakh households** were surveyed.
 - **707 districts**, 36 states and union territories, 104 health indicators.
 - We used a public copy of the factsheets shared on GitHub (repository *SaiSiddhardhaKalla/NFHS*).
+  It also carries the **NFHS-4 (2015–16)** value for each district, used for change over time.
+- **NFHS-6 district fact sheets, 2023–24 (provisional)** — published by IIPS as compendiums for 35
+  states/UTs. We used a table of them prepared by N. K. Patra (GitHub *nabinpatra007/nfhs6-district-data-india*).
+  62 of our 86 indicators are in it; anaemia, clean fuel and sanitation are not yet.
 - Only public, combined district figures. **No names, no personal records.**
 
 ### How it works
@@ -1144,6 +1358,7 @@ a memory of every experiment, including the failures. It was built by three scho
 6. **Surprise test.** Re-check on 30% of states hidden during discovery.
 7. **Wealth check.** Hold district development (clean fuel, sanitation, electricity, women's schooling) steady.
 8. **Remember.** Every result, and every reason for failure, is saved. Memory learns which kinds of ideas hold up.
+9. **Change over time.** Test links between *changes* (NFHS-4 → NFHS-5), and re-test every finding on new NFHS-6 data.
 
 ### The proof that memory helps
 Four versions each get 600 tests and are judged on exam states none of them saw. Memory that learns finds
@@ -1152,7 +1367,7 @@ Four versions each get 600 tests and are judged on exam states none of them saw.
 ### What it cannot do
 - It finds **associations, not causes**. A third factor can explain a link.
 - It works on **districts, not people**. A district average says nothing certain about one person.
-- The data is from **one period (2019–21)**, partly during COVID.
+- Discoveries come from **2019–21**, partly during COVID; NFHS-6 is used only to re-check them, and it is provisional.
 - Small districts give less exact numbers.
 
 ### Team
@@ -1182,6 +1397,9 @@ nav = st.navigation({
                      st.Page(page_tn, url_path="tamil-nadu", title="Tamil Nadu explorer", icon="📍")],
     "Memory and proof": [st.Page(page_learned, url_path="memory-learned", title="What memory learned", icon="🧠"),
                          P_MEMORY],
+    "Time machine": [st.Page(page_trends, url_path="trends", title="Trends 2015 → 2024", icon="📈"),
+                     st.Page(page_change, url_path="changing-together", title="Changing together", icon="🔗"),
+                     st.Page(page_retest, url_path="nfhs6-retest", title="NFHS-6 retest", icon="🔁")],
     "About": [st.Page(page_about, url_path="about", title="About and method", icon="ℹ️")],
 }, expanded=True)
 with st.sidebar:
@@ -1190,7 +1408,7 @@ with st.sidebar:
 nav.run()
 with st.sidebar:
     st.divider()
-    st.caption("Data: NFHS-5 district factsheets (2019–21), Ministry of Health and Family Welfare. "
+    st.caption("Data: NFHS-4 (2015–16), NFHS-5 (2019–21) and provisional NFHS-6 (2023–24) district fact sheets, Ministry of Health and Family Welfare. "
                "Public, aggregated data only. Associations, never causes.")
     with st.expander("📖 Words used on this site"):
         st.markdown("""
