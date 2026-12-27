@@ -22,8 +22,9 @@ from statsmodels.stats.multitest import multipletests
 
 import oracle as o
 
-# Paste your Google Form link here (Send -> link icon). Leave "" until the form exists.
-REQUEST_FORM_URL = ""
+# Link to the "Ask the ORACLE team" form (Microsoft Forms or Google Forms). "" = no form yet.
+REQUEST_FORM_URL = ("https://forms.cloud.microsoft/Pages/ResponsePage.aspx?"
+                    "id=DQSIkWdsW0yxEjajBLZtrQAAAAAAAAAAAAN__k9MKoRUN1ZWU0lENzVMVlY1TEc2NVczQ0QzMDFXSC4u")
 
 BLUE, ORANGE, GREY = "#257de0", "#f47230", "#c2c2c2"     # districts, Tamil Nadu, faded
 GOOD, BAD = "#0aac23", "#dc3c3d"                          # validated, failed (always with a label)
@@ -1480,8 +1481,10 @@ def page_request():
     st.markdown("Use this to **suggest a question**, report something that looks wrong, or tell us how you "
                 "would use ORACLE. The student team reads every message.")
     if REQUEST_FORM_URL:
-        url = REQUEST_FORM_URL.split("?")[0]
-        url = url.replace("/viewform", "") .rstrip("/") + "/viewform?embedded=true"
+        if "docs.google.com" in REQUEST_FORM_URL:            # Google Forms
+            url = REQUEST_FORM_URL.split("?")[0].replace("/viewform", "").rstrip("/") + "/viewform?embedded=true"
+        else:                                                 # Microsoft Forms
+            url = REQUEST_FORM_URL + ("&" if "?" in REQUEST_FORM_URL else "?") + "embed=true"
         st.components.v1.iframe(url, height=900, scrolling=True)
         st.link_button("Open the form in a new tab", REQUEST_FORM_URL)
     else:
