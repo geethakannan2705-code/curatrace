@@ -22,6 +22,9 @@ from statsmodels.stats.multitest import multipletests
 
 import oracle as o
 
+# Paste your Google Form link here (Send -> link icon). Leave "" until the form exists.
+REQUEST_FORM_URL = ""
+
 BLUE, ORANGE, GREY = "#257de0", "#f47230", "#c2c2c2"     # districts, Tamil Nadu, faded
 GOOD, BAD = "#0aac23", "#dc3c3d"                          # validated, failed (always with a label)
 SERIES = {"A": "#257de0", "D": "#f47230", "B": "#00b894", "C": "#f2a600"}  # race lines, fixed order
@@ -225,7 +228,8 @@ PAGE_SECTION = {"Overview": "Discoveries", "Explore a finding": "Discoveries", "
                 "Health issues": "Health atlas", "Women and men": "Health atlas", "Age groups": "Health atlas",
                 "Tamil Nadu explorer": "Health atlas", "What memory learned": "Memory and proof",
                 "Does memory help?": "Memory and proof", "Trends 2015": "Time machine",
-                "Changing together": "Time machine", "NFHS-6 retest": "Time machine",
+                "Changing together": "Time machine", "Ask ORACLE": "Live lab",
+                "Send us a question": "Live lab", "NFHS-6 retest": "Time machine",
                 "About and method": "About"}
 HOW_TO_READ = {
     "Overview": "Each bar is one stage of checking. ORACLE starts with every possible pair of health "
@@ -238,6 +242,12 @@ HOW_TO_READ = {
                           "where it reversed. Many red bars mean the link was only true in some regions.",
     "Test any pair": "Pick two numbers and press <b>Run the test</b>. Watch each check happen. "
                      "The verdict uses exactly the same rules as ORACLE's research sessions.",
+    "Ask ORACLE": "Type an everyday word such as <b>stunting</b>, <b>diabetes</b> or <b>toilet</b>. "
+                  "ORACLE finds the matching health numbers and answers from its memory of 3,655 tested links. "
+                  "<b>Green</b> = held on hidden states, 💡 = still there after removing wealth, "
+                  "🔁 = came back in NFHS-6.",
+    "Send us a question": "Fill in the form below. Your question goes to the student team, not to a computer. "
+                          "Please do not write any personal health details.",
     "What if?": "Move a slider. If the share that held up stays high, our findings do not depend on one "
                 "lucky setting.",
     "Health issues": "<b>Blue dot</b> = India's typical district. <b>Orange diamond</b> = the state you chose. "
@@ -1327,6 +1337,159 @@ def page_retest():
                      width="stretch", hide_index=True)
 
 
+# ---------------- ASK ORACLE ----------------
+SYNONYMS = {   # everyday word -> words used in NFHS indicator names
+    "stunting": "stunted", "stunted": "stunted", "wasting": "wasted", "underweight": "underweight",
+    "diabetes": "blood sugar", "sugar": "blood sugar", "bp": "blood pressure", "hypertension": "blood pressure",
+    "obesity": "overweight", "obese": "overweight", "fat": "overweight", "thin": "bmi",
+    "toilet": "sanitation", "sanitation": "sanitation", "gas": "clean fuel", "lpg": "clean fuel",
+    "cooking": "fuel", "water": "drinking water", "power": "electricity", "current": "electricity",
+    "school": "schooling", "education": "schooling", "literacy": "literate", "reading": "literate",
+    "vaccine": "vaccin", "vaccination": "vaccin", "immunisation": "vaccin", "immunization": "vaccin",
+    "marriage": "married", "child marriage": "married before", "teen": "15-19", "pregnancy": "pregnan",
+    "delivery": "birth", "hospital": "institutional", "anemia": "anaemi", "anaemia": "anaemi", "blood": "anaemi",
+    "alcohol": "alcohol", "drinking": "alcohol", "smoking": "tobacco", "tobacco": "tobacco",
+    "insurance": "insurance", "phone": "mobile", "mobile": "mobile", "bank": "bank",
+    "breastfeeding": "breastfed", "diarrhoea": "diarrhoea", "diarrhea": "diarrhoea", "family planning": "family planning",
+    "contraception": "method", "cancer": "cancer", "screening": "screen",
+}
+
+
+def find_indicators(text):
+    """Everyday words -> matching indicators, best matches first."""
+    q = text.strip().lower()
+    if not q:
+        return []
+    keys = [SYNONYMS.get(q, q)] + [SYNONYMS[w] for w in q.split() if w in SYNONYMS] + q.split()
+    hits = []
+    for ind in indicators:
+        name = ind.lower()
+        score = sum(2 if k == keys[0] else 1 for k in dict.fromkeys(keys) if len(k) > 2 and k in name)
+        if score:
+            hits.append((score, ind))
+    return [i for _, i in sorted(hits, key=lambda t: (-t[0], t[1]))]
+
+
+def pick_by_words(label, key, example):
+    words = st.text_input(label, placeholder=f"for example: {example}", key=key + "_w")
+    found = find_indicators(words) if words else []
+    if words and not found:
+        st.caption("No health number matches that word. Try another word, or pick from the full list.")
+    choices = found or sorted(indicators)
+    return st.selectbox((f"{len(found)} matching health number" + ("s" if len(found) > 1 else "")) if found else "Or pick from the full list",
+                        choices, key=key + "_s", format_func=lambda i: short(i, 100))
+
+
+@st.cache_data
+def memory_facts():
+    """One row per tested pair with every verdict ORACLE has for it."""
+    f = mem[mem["p_disc"].notna()][["id", "x", "y", "rho_disc", "rho_hold", "label", "reason"]].copy()
+    if not dev.empty:
+        f = f.merge(dev[["id", "verdict"]].rename(columns={"verdict": "dev"}), on="id", how="left")
+    else:
+        f["dev"] = None
+    try:
+        _, rt = time_tables()
+        f = f.merge(rt[["id", "verdict", "rho6"]].rename(columns={"verdict": "six"}), on="id", how="left")
+    except Exception:
+        f["six"], f["rho6"] = None, np.nan
+    return f
+
+
+def badges(r):
+    out = []
+    if r["label"] == "Validated":
+        out.append(":green-badge[held on hidden states]")
+    elif str(r["reason"]).startswith("failed"):
+        out.append(":red-badge[failed on hidden states]")
+    if r.get("dev") == "Survives development check":
+        out.append(":blue-badge[💡 not just wealth]")
+    elif r.get("dev") == "Explained by development":
+        out.append(":gray-badge[mostly wealth]")
+    six = r.get("six")
+    if isinstance(six, str):
+        out.append(":green-badge[🔁 came back in NFHS-6]" if "holds" in six or "Held" in six
+                   else ":orange-badge[not seen in NFHS-6]")
+    return " ".join(out)
+
+
+def page_ask():
+    head("💬 Ask ORACLE", "Ask a question in everyday words. ORACLE answers from everything it has tested.")
+    facts = memory_facts()
+    mode = st.radio("What do you want to know?", ["What is linked to something?", "Are two things linked?"],
+                    horizontal=True)
+    if mode == "What is linked to something?":
+        x = pick_by_words("Type a health topic", "ask1", "stunting, diabetes, toilet, child marriage")
+        rows = facts[(facts["x"] == x) | (facts["y"] == x)].copy()
+        rows["other"] = np.where(rows["x"] == x, rows["y"], rows["x"])
+        good = rows[rows["label"] == "Validated"].copy()
+        good["s"] = good["rho_disc"].abs()
+        good = good.sort_values("s", ascending=False)
+        if good.empty:
+            st.info(f"ORACLE tested **{len(rows)}** links with this number and none of them passed every "
+                    "check. That is also an answer: nothing strong and reliable goes with it in this data.")
+        else:
+            takeaway(f"ORACLE tested <b>{len(rows)}</b> links with <i>{short(x, 80).lower()}</i>. "
+                     f"<b>{len(good)}</b> passed every check. The strongest are below.")
+            for _, r in good.head(8).iterrows():
+                with st.container(border=True):
+                    st.markdown(plain(x, r["other"], r["rho_disc"]), unsafe_allow_html=True)
+                    st.markdown(f"{card_id(r['id'])} · strength {abs(r['rho_disc']):.2f} · " + badges(r))
+            if len(good) > 8:
+                with st.expander(f"See all {len(good)} links"):
+                    st.dataframe(good.assign(ID=good["id"].map(card_id))[
+                        ["ID", "other", "rho_disc", "rho_hold", "dev", "six"]].round(2),
+                        width="stretch", hide_index=True)
+    else:
+        c1, c2 = st.columns(2)
+        with c1:
+            x = pick_by_words("First thing", "ask2a", "clean fuel")
+        with c2:
+            y = pick_by_words("Second thing", "ask2b", "anaemia")
+        if x == y:
+            st.warning("Please choose two different things.")
+            return
+        r = facts[((facts["x"] == x) & (facts["y"] == y)) | ((facts["x"] == y) & (facts["y"] == x))]
+        if r.empty:
+            st.info("ORACLE did not test this pair in its research, usually because both numbers are about "
+                    "the same topic (an obvious link). You can still test it yourself on the "
+                    "**Test any pair** page.")
+            st.page_link(P_TEST, label="Open Test any pair", icon="🧪")
+        else:
+            r = r.iloc[0]
+            verdict = {"Validated": "Yes, and it is reliable.",
+                       "Supported": "It looked real, but it did not hold on hidden states."}.get(
+                r["label"], "Too weak or possibly luck: ORACLE does not trust it." if r["label"] in
+                ("Pattern", "Rejected") else "It looked real at first, but it failed on hidden states.")
+            st.markdown(f"### {verdict}")
+            st.markdown(plain(x, y, r["rho_disc"]) if r["label"] == "Validated" else
+                        f"Link strength in the discovery states: **{r['rho_disc']:+.2f}**"
+                        + (f", in hidden states: **{r['rho_hold']:+.2f}**." if pd.notna(r["rho_hold"]) else
+                           ". It did not pass the first checks, so ORACLE did not test it on hidden states."),
+                        unsafe_allow_html=True)
+            st.markdown(f"{card_id(r['id'])} · " + badges(r))
+            st.plotly_chart(scatter(data, x, y), width="stretch")
+            st.page_link(P_TEST, label="Watch ORACLE test this live", icon="🧪")
+    st.info("Associations, never causes. District averages do not describe any one person.")
+    st.markdown("**Could not find your answer?** Send your question to the team.")
+    st.page_link(P_REQUEST, label="Send us a question", icon="✉️")
+
+
+def page_request():
+    head("✉️ Send us a question", "Teachers, health workers, NGOs, officials: tell us what you want ORACLE to look into.")
+    st.markdown("Use this to **suggest a question**, report something that looks wrong, or tell us how you "
+                "would use ORACLE. The student team reads every message.")
+    if REQUEST_FORM_URL:
+        url = REQUEST_FORM_URL.split("?")[0]
+        url = url.replace("/viewform", "") .rstrip("/") + "/viewform?embedded=true"
+        st.components.v1.iframe(url, height=900, scrolling=True)
+        st.link_button("Open the form in a new tab", REQUEST_FORM_URL)
+    else:
+        st.info("The question form is being set up. Please check back soon.")
+    st.markdown('<div class="note">Please do not write anyone\'s personal health details. ORACLE works only '
+                'with public, combined district figures.</div>', unsafe_allow_html=True)
+
+
 def page_about():
     head("ℹ️ About and method", "What this is, where the data comes from, how it works, and what it cannot do.")
     st.markdown(f"""
@@ -1384,14 +1547,16 @@ Data: NFHS-5 district factsheets (2019–21), MoHFW / IIPS.*
 P_TEST = st.Page(page_test, title="Test any pair", icon="🧪", url_path="test-any-pair")
 P_GENDER = st.Page(page_gender, title="Women and men", icon="⚧️", url_path="women-and-men")
 P_AGE = st.Page(page_age, title="Age groups", icon="👨‍👩‍👧", url_path="age-groups")
+P_ASK = st.Page(page_ask, title="Ask ORACLE", icon="💬", url_path="ask")
+P_REQUEST = st.Page(page_request, title="Send us a question", icon="✉️", url_path="send-a-question")
 P_MEMORY = st.Page(page_memory, title="Does memory help?", icon="🏁", url_path="does-memory-help")
 nav = st.navigation({
     "Discoveries": [st.Page(page_overview, title="Overview", icon="📊", default=True),
                     st.Page(page_explore, url_path="explore", title="Explore a finding", icon="🔬"),
                     st.Page(page_surprises, url_path="real-surprises", title="Real surprises", icon="💡"),
                     st.Page(page_failures, url_path="failures", title="Failures explained", icon="🕵️")],
-    "Live lab": [P_TEST,
-                 st.Page(page_whatif, url_path="what-if", title="What if?", icon="🎚️")],
+    "Live lab": [P_ASK, P_TEST,
+                 st.Page(page_whatif, url_path="what-if", title="What if?", icon="🎚️"), P_REQUEST],
     "Health atlas": [st.Page(page_issues, url_path="health-issues", title="Health issues", icon="🩺"),
                      P_GENDER, P_AGE,
                      st.Page(page_tn, url_path="tamil-nadu", title="Tamil Nadu explorer", icon="📍")],
