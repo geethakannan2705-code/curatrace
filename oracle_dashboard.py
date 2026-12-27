@@ -95,6 +95,52 @@ html, body, [class*="css"], .stMarkdown, .stText, button, input, select, textare
 .meter > div { height: 100%; border-radius: 999px; }
 .note { background: #eef5ff; border-left: 4px solid #257de0; border-radius: 8px; padding: 10px 14px;
         color: #13233f; font-size: .95rem; margin: 6px 0 12px; }
+.home-hero { background: linear-gradient(120deg, #0b2f6b 0%, #1b64be 55%, #0e8f7a 100%); border-radius: 22px;
+        padding: 34px 34px 30px; color: white; margin: 0 0 18px; box-shadow: 0 8px 28px rgba(11,47,107,.20); }
+.home-hero h1 { color: white; font-size: 2.8rem; font-weight: 800; margin: 0; letter-spacing: -.6px; }
+.home-hero .tag { color: #dce9fb; font-size: 1.2rem; margin: 8px 0 0; max-width: 760px; line-height: 1.5; }
+.big3 { display: flex; gap: 12px; flex-wrap: wrap; margin: 0 0 22px; }
+.big3 > div { flex: 1 1 180px; background: white; border: 1px solid #e6eaf0; border-radius: 16px; padding: 16px 18px;
+        box-shadow: 0 2px 8px rgba(16,24,40,.06); border-top: 5px solid var(--c); }
+.big3 .v { font-size: 2.2rem; font-weight: 800; color: #13233f; line-height: 1.1; }
+.big3 .l { color: #5b6577; font-size: .95rem; margin-top: 4px; }
+.home-h { font-size: 1.35rem; font-weight: 800; color: #13233f; margin: 6px 0 10px; }
+.tile-top { display: flex; align-items: center; gap: 12px; }
+.tile-ic { width: 46px; height: 46px; border-radius: 14px; display: inline-flex; align-items: center;
+        justify-content: center; font-size: 1.45rem; background: var(--bg); flex-shrink: 0; }
+.tile-t { font-weight: 800; font-size: 1.08rem; color: #13233f; }
+.tile-d { color: #5b6577; font-size: .92rem; margin: 8px 0 2px; min-height: 2.6em; }
+.flow { display: flex; gap: 10px; flex-wrap: wrap; margin: 0 0 14px; }
+.flow > div { flex: 1 1 200px; background: #f6f8fc; border-radius: 14px; padding: 14px 16px; }
+.flow .n { font-weight: 800; color: var(--c); font-size: .8rem; letter-spacing: 1px; }
+.flow .t { font-weight: 800; color: #13233f; font-size: 1.1rem; }
+.flow .d { color: #5b6577; font-size: .92rem; }
+
+/* ---------- phones and small tablets ---------- */
+@media (max-width: 640px) {
+  .block-container { padding: .9rem .75rem 3rem !important; }
+  .home-hero { padding: 22px 18px; border-radius: 16px; }
+  .home-hero h1 { font-size: 2rem; }
+  .home-hero .tag { font-size: 1rem; }
+  .hero { padding: 18px 16px; border-radius: 14px; }
+  .hero h1 { font-size: 1.7rem; }
+  .hero p { font-size: .95rem; }
+  .chip { font-size: .78rem; padding: 3px 10px; }
+  .banner { padding: 14px 14px; border-left-width: 5px; }
+  .banner h2 { font-size: 1.3rem; }
+  .banner p, .howto, .note { font-size: .9rem; }
+  .takeaway { font-size: .96rem; padding: 10px 12px; }
+  .kpi { padding: 12px 14px; }
+  .kpi .v { font-size: 1.6rem; }
+  .step { flex: 1 1 42%; }
+  .sentence { font-size: 1rem; }
+  .tile-d { min-height: 0; }
+  [data-testid="stPlotlyChart"] { padding: 2px; border-radius: 10px; }
+  .modebar-container { display: none !important; }
+  .big3 > div { flex: 1 1 30%; padding: 10px 10px; }
+  .big3 .v { font-size: 1.35rem; }
+  .big3 .l { font-size: .74rem; }
+}
 </style>
 """, unsafe_allow_html=True)
 
@@ -148,6 +194,51 @@ def card_id(i):
     return f"{o.PREFIX}-{int(i):04d}"
 
 
+def is_phone():
+    """True when the visitor uses a phone (from the browser's User-Agent)."""
+    try:
+        ua = st.context.headers.get("User-Agent", "")
+    except Exception:
+        return False
+    return any(k in ua for k in ("Mobi", "Android", "iPhone"))
+
+
+def _wrap(text, width):
+    words, lines, cur = str(text).split(), [], ""
+    for w in words:
+        if len(cur) + len(w) + 1 > width and cur:
+            lines.append(cur)
+            cur = w
+        else:
+            cur = (cur + " " + w).strip()
+    lines.append(cur)
+    return "<br>".join(lines)
+
+
+def _phone_label(text, width=24):
+    parts = str(text).split("<br>")
+    return "<br>".join(p_ if len(p_) <= width else p_[: width - 1] + "…" for p_ in parts)
+
+
+def phone_fit(fig):
+    """Make a chart readable on a narrow phone screen: shorter labels, wrapped title, smaller text."""
+    fig.update_layout(font=dict(size=11), title_font=dict(size=13),
+                      margin=dict(l=4, r=30), legend=dict(font=dict(size=10)))
+    t = fig.layout.title.text
+    if t:
+        fig.update_layout(title_text=_wrap(t, 38))
+    for axis, key in (("yaxis", "y"), ("xaxis", "x")):
+        cats = []
+        for tr in fig.data:
+            vals = getattr(tr, key, None)
+            if vals is not None and len(vals) and all(isinstance(v, str) for v in vals):
+                cats += [v for v in vals if v not in cats]
+        if cats and max(len(c) for c in cats) > 24:
+            getattr(fig.layout, axis).update(tickmode="array", tickvals=cats,
+                                             ticktext=[_phone_label(c) for c in cats], tickfont=dict(size=10))
+    return fig
+
+
 def style(fig, height=420):
     fig.update_layout(height=height, plot_bgcolor="white", paper_bgcolor="white",
                       font=dict(color=INK, size=13, family="Inter, Segoe UI, sans-serif"),
@@ -162,6 +253,8 @@ def style(fig, height=420):
                           title=dict(y=0.985, yanchor="top"), margin=dict(t=88))
     fig.update_xaxes(gridcolor=GRID, linecolor=GREY, zeroline=False, title_font_color=INK2)
     fig.update_yaxes(gridcolor=GRID, linecolor=GREY, zeroline=False, title_font_color=INK2)
+    if is_phone():
+        phone_fit(fig)
     return fig
 
 
@@ -224,7 +317,7 @@ SECTIONS = {  # page title -> (section, colour, light background)
     "Discoveries": ("#1b64be", "#e8f1fd"), "Live lab": ("#d6457f", "#fde9f1"),
     "Health atlas": ("#00a888", "#e3f8f3"), "Memory and proof": ("#e76624", "#fdeee6"),
     "Time machine": ("#7a5af8", "#f0ecfe"), "About": ("#5b4bdb", "#eeebfd")}
-PAGE_SECTION = {"Overview": "Discoveries", "Explore a finding": "Discoveries", "Real surprises": "Discoveries",
+PAGE_SECTION = {"Discoveries overview": "Discoveries", "Overview": "Discoveries", "Explore a finding": "Discoveries", "Real surprises": "Discoveries",
                 "Failures explained": "Discoveries", "Test any pair": "Live lab", "What if?": "Live lab",
                 "Health issues": "Health atlas", "Women and men": "Health atlas", "Age groups": "Health atlas",
                 "Tamil Nadu explorer": "Health atlas", "What memory learned": "Memory and proof",
@@ -233,6 +326,8 @@ PAGE_SECTION = {"Overview": "Discoveries", "Explore a finding": "Discoveries", "
                 "Send us a question": "Live lab", "NFHS-6 retest": "Time machine",
                 "About and method": "About"}
 HOW_TO_READ = {
+    "Discoveries overview": "Each bar is one stage of checking. ORACLE starts with every possible pair of health "
+                "numbers and keeps only the links that pass every test.",
     "Overview": "Each bar is one stage of checking. ORACLE starts with every possible pair of health "
                 "numbers and keeps only the links that pass every test.",
     "Explore a finding": "Each dot is one district. If the dots slope <b>up</b>, both numbers rise together; "
@@ -328,10 +423,63 @@ def pick_district(label, key):
     district, state = chosen[:-1].rsplit(" (", 1)
     return state, district
 
+# ---------------- HOME (light landing page) ----------------
+def page_home():
+    try:
+        _, rt = time_tables()
+        nv = int((rt["label_nfhs5"] == "Validated").sum())
+        held = int((rt["verdict"] == "Held again in NFHS-6").sum())
+        six = f"{held / nv:.0%}" if nv else "-"
+    except Exception:
+        six = "-"
+    st.markdown(f"""
+<div class="home-hero">
+  <h1>🔎 {o.NAME}</h1>
+  <div class="tag">A computer program that asks its own questions about India's health data,
+  checks every answer honestly, and remembers what it learns.</div>
+</div>
+<div class="big3">
+  <div style="--c:#257de0"><div class="v">{len(mem):,}</div><div class="l">health links tested</div></div>
+  <div style="--c:#00a888"><div class="v">{len(validated):,}</div><div class="l">passed every check</div></div>
+  <div style="--c:#7a5af8"><div class="v">{six}</div><div class="l">came back in new 2023–24 data</div></div>
+</div>
+<div class="home-h">What would you like to do?</div>
+""", unsafe_allow_html=True)
+    tiles = [
+        (P_ASK, "💬", "#fde9f1", "Ask ORACLE", "Ask a question in simple words, like “stunting” or “toilet”."),
+        (P_OVERVIEW, "🔎", "#e8f1fd", "See the discoveries", "What ORACLE found, and how it checked each finding."),
+        (P_ISSUES, "🩺", "#e3f8f3", "Health of my state", "Compare any state with India on any health issue."),
+        (P_TRENDS, "📈", "#f0ecfe", "Change over time", "How districts changed from 2015 to 2024."),
+        (P_ABOUT, "⚙️", "#fff4dc", "How ORACLE works", "The method, the data, and what it cannot do."),
+        (P_REQUEST, "✉️", "#fdeee6", "Send us a question", "Tell the student team what you want to know."),
+    ]
+    for row in (tiles[:3], tiles[3:]):
+        cols = st.columns(3)
+        for col_, (pg_, ic, bg, t, d) in zip(cols, row):
+            with col_.container(border=True):
+                st.markdown(f'<div class="tile-top"><span class="tile-ic" style="--bg:{bg}">{ic}</span>'
+                            f'<span class="tile-t">{t}</span></div><div class="tile-d">{d}</div>',
+                            unsafe_allow_html=True)
+                st.page_link(pg_, label="Open  →")
+    st.markdown("""
+<div class="home-h" style="margin-top:18px">How it works, in three steps</div>
+<div class="flow">
+  <div style="--c:#257de0"><div class="n">STEP 1</div><div class="t">Ask</div>
+    <div class="d">ORACLE picks two health numbers and asks: do they rise and fall together across districts?</div></div>
+  <div style="--c:#00a888"><div class="n">STEP 2</div><div class="t">Test</div>
+    <div class="d">It checks for luck, re-tests on states it never saw, and asks whether wealth explains it.</div></div>
+  <div style="--c:#7a5af8"><div class="n">STEP 3</div><div class="t">Remember</div>
+    <div class="d">Every result, even every failure, is saved, so ORACLE learns which ideas are worth testing.</div></div>
+</div>
+<div class="note">ORACLE finds <b>links, never causes</b>, and works only with public, combined district
+figures from the National Family Health Survey. No personal records.</div>
+""", unsafe_allow_html=True)
+
+
 # ---------------- 1. OVERVIEW ----------------
 def page_overview():
+    head('📊 Discoveries overview', 'How thousands of possible links narrow down to a few trustworthy findings.')
     hero()
-    head('📊 Overview', 'How thousands of possible links narrow down to a few trustworthy findings.')
     kpi_row([("🔍", f"{len(mem):,}", "Links tested", "every possible pair of health numbers", "#1b64be"),
              ("🎯", f"{(mem['label'].isin(['Supported', 'Validated'])).sum():,}", "Passed first checks",
               "not luck, and strong enough", "#7a5af8"),
@@ -1553,22 +1701,28 @@ P_AGE = st.Page(page_age, title="Age groups", icon="👨‍👩‍👧", url_pat
 P_ASK = st.Page(page_ask, title="Ask ORACLE", icon="💬", url_path="ask")
 P_REQUEST = st.Page(page_request, title="Send us a question", icon="✉️", url_path="send-a-question")
 P_MEMORY = st.Page(page_memory, title="Does memory help?", icon="🏁", url_path="does-memory-help")
+P_HOME = st.Page(page_home, title="Home", icon="🏠", default=True)
+P_OVERVIEW = st.Page(page_overview, url_path="discoveries-overview", title="Discoveries overview", icon="📊")
+P_ISSUES = st.Page(page_issues, url_path="health-issues", title="Health issues", icon="🩺")
+P_TRENDS = st.Page(page_trends, url_path="trends", title="Trends 2015 → 2024", icon="📈")
+P_ABOUT = st.Page(page_about, url_path="about", title="About and method", icon="ℹ️")
 nav = st.navigation({
-    "Discoveries": [st.Page(page_overview, title="Overview", icon="📊", default=True),
+    "Start": [P_HOME],
+    "Discoveries": [P_OVERVIEW,
                     st.Page(page_explore, url_path="explore", title="Explore a finding", icon="🔬"),
                     st.Page(page_surprises, url_path="real-surprises", title="Real surprises", icon="💡"),
                     st.Page(page_failures, url_path="failures", title="Failures explained", icon="🕵️")],
     "Live lab": [P_ASK, P_TEST,
                  st.Page(page_whatif, url_path="what-if", title="What if?", icon="🎚️"), P_REQUEST],
-    "Health atlas": [st.Page(page_issues, url_path="health-issues", title="Health issues", icon="🩺"),
+    "Health atlas": [P_ISSUES,
                      P_GENDER, P_AGE,
                      st.Page(page_tn, url_path="tamil-nadu", title="Tamil Nadu explorer", icon="📍")],
     "Memory and proof": [st.Page(page_learned, url_path="memory-learned", title="What memory learned", icon="🧠"),
                          P_MEMORY],
-    "Time machine": [st.Page(page_trends, url_path="trends", title="Trends 2015 → 2024", icon="📈"),
+    "Time machine": [P_TRENDS,
                      st.Page(page_change, url_path="changing-together", title="Changing together", icon="🔗"),
                      st.Page(page_retest, url_path="nfhs6-retest", title="NFHS-6 retest", icon="🔁")],
-    "About": [st.Page(page_about, url_path="about", title="About and method", icon="ℹ️")],
+    "About": [P_ABOUT],
 }, expanded=True)
 with st.sidebar:
     st.markdown(f"### 🔎 {o.NAME}")
