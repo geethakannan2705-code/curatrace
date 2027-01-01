@@ -1,3 +1,4 @@
+import re
 # ================================================================
 #  CuraTrace DASHBOARD - opens in your web browser
 #  Start it from the CuraTrace menu (option 8), or in Command Prompt:
@@ -411,7 +412,7 @@ HOW_TO_READ = {
                            "development. Orange = above them, blue = below them.",
     "What memory learned": "Longer bar = that kind of idea held up more often. This is what CuraTrace "
                            "learns and uses to choose its next ideas.",
-    "Trends 2015": "Each line is one survey round: <b>NFHS-4 (2015–16)</b>, <b>NFHS-5 (2019–21)</b> and "
+    "Trends 2015": "Each point is one survey: <b>NFHS-4 (2015–16)</b>, <b>NFHS-5 (2019–21)</b> and "
                    "<b>NFHS-6 (2023–24, provisional)</b>. <b>Blue</b> = India's typical district, "
                    "<b>orange</b> = the state you chose.",
     "Changing together": "Each dot is one district. Across: how much the first number <b>changed</b> from "
@@ -605,7 +606,7 @@ def page_explore():
     if choice_filter.startswith("Only"):
         show = show[show["verdict"] == "Survives development check"]
     show = show.assign(strength=show["rho_hold"].abs()).sort_values("strength", ascending=False)
-    q = st.text_input("🔎 Search findings", placeholder="Type a word, e.g. anaemia, tobacco, vaccination, Tamil")
+    q = st.text_input("🔎 Search findings", placeholder="Type a word, e.g. anaemia, diabetes, tobacco, vaccination")
     if q.strip():
         text = q.strip().lower()
         # understand everyday words too: "diabetes" -> "blood sugar", "toilet" -> "sanitation"
@@ -615,7 +616,22 @@ def page_explore():
         show = show[hay.apply(lambda h: all(any(w in h for w in g) for g in groups))]
         st.caption(f"{len(show)} findings mention “{q.strip()}”.")
     if show.empty:
-        st.warning("No validated finding matches that search. Try a shorter word, such as 'anaem' or 'child'.")
+        note = no_match_note(q) if q.strip() else None
+        qq = re.escape(q.strip().lower())
+        place = bool(qq) and len(qq) > 2 and any(re.search(r"\b" + qq, str(x).lower()) for x in
+                                                  pd.concat([data["State"], data["District"]]).dropna().unique())
+        if place:
+            st.info("This search looks for **health topics**, not places. To see a state or district, use "
+                    "**Highlight a district** on any finding (Tamil Nadu's districts are always orange), or open "
+                    "the **Tamil Nadu explorer** and **Health atlas** pages.")
+        elif note:
+            st.info(note)
+        elif q.strip() and not find_indicators(q):
+            st.warning("This topic is not among the health numbers in the NFHS district data, so CuraTrace could "
+                       "not test it. Try another word, such as 'anaemia' or 'child'.")
+        else:
+            st.warning("CuraTrace tested this topic, but none of its links passed every check. That is also an "
+                       "answer: nothing strong and reliable goes with it in this data.")
         return
     table = show.assign(ID=show["id"].map(card_id))[["ID", "x", "y", "rho_disc", "rho_hold", "verdict"]].rename(
         columns={"x": "Indicator 1", "y": "Indicator 2", "rho_disc": "Strength (learned states)",
@@ -1401,7 +1417,7 @@ ROUNDS = ["NFHS-4 2015–16", "NFHS-5 2019–21", "NFHS-6 2023–24"]
 
 
 def page_trends():
-    head("📈 Trends 2015 → 2024", "Three survey rounds, about four years apart: how have India's districts changed?")
+    head("📈 Trends 2015 → 2024", "Three surveys, about four years apart: how have India's districts changed?")
     st.markdown(PROVISIONAL, unsafe_allow_html=True)
     lg = three_rounds()
     have = lg.groupby("indicator")["round"].nunique()
@@ -1411,7 +1427,7 @@ def page_trends():
         groups.setdefault(topic.get(ind, "Other"), []).append(ind)
     c1, c2 = st.columns([2, 1])
     default = next((i for i in full if "stunted" in i.lower()), full[0])
-    pick = c1.selectbox(f"Health number ({len(full)} are in all three rounds)", full,
+    pick = c1.selectbox(f"Health number ({len(full)} are in all three surveys)", full,
                         index=full.index(default), format_func=lambda i: short(i, 110))
     with c2:
         chosen = state_pick("trend_state")
@@ -1563,6 +1579,9 @@ SYNONYMS = {   # everyday word -> words used in NFHS indicator names
     "insurance": "insurance", "phone": "mobile", "mobile": "mobile", "bank": "bank",
     "breastfeeding": "breastfed", "diarrhoea": "diarrhoea", "diarrhea": "diarrhoea", "family planning": "family planning",
     "contraception": "method", "cancer": "cancer", "screening": "screen",
+    "malnutrition": "underweight", "nutrition": "underweight", "malnourished": "underweight",
+    "c-section": "caesarean", "csection": "caesarean", "c section": "caesarean", "cesarean": "caesarean",
+    "iodised": "iodized", "iodine": "iodized",
 }
 
 
@@ -1581,11 +1600,38 @@ def find_indicators(text):
     return [i for _, i in sorted(hits, key=lambda t: (-t[0], t[1]))]
 
 
+@st.cache_data
+def set_aside():
+    """Survey numbers CuraTrace did not test, because too many districts show 0 (often 'not published')."""
+    try:
+        p = pd.read_csv(o.PROFILE)
+        return p.loc[~p["usable"], ["Indicator", "zero_share"]].values.tolist()
+    except Exception:
+        return []
+
+
+def no_match_note(text):
+    """Explain honestly why a search found nothing."""
+    q = text.strip().lower()
+    keys = [SYNONYMS.get(q, q)] + [SYNONYMS[w] for w in q.split() if w in SYNONYMS] + q.split()
+    keys = [k for k in dict.fromkeys(keys) if len(k) > 2]
+    hits = [(i, z) for i, z in set_aside() if any(k in i.lower() for k in keys)]
+    if hits:
+        worst = max(z for _, z in hits)
+        names = "; ".join(short(i, 70) for i, _ in hits[:3])
+        return (f"**“{text.strip()}” is in the survey, but CuraTrace set it aside.** Up to {worst:.0%} of districts "
+                f"have no figure for it (shown as 0), so any link found would not be trustworthy. CuraTrace only "
+                f"tests numbers it can trust. Set aside: {names}.")
+    return None
+
+
 def pick_by_words(label, key, example):
     words = st.text_input(label, placeholder=f"for example: {example}", key=key + "_w")
     found = find_indicators(words) if words else []
     if words and not found:
-        st.caption("No health number matches that word. Try another word, or pick from the full list.")
+        note = no_match_note(words)
+        st.caption(note if note else "This topic is not among the health numbers in the NFHS district data. "
+                   "Try another word, or pick from the full list.")
     choices = found or sorted(indicators)
     return st.selectbox((f"{len(found)} matching health number" + ("s" if len(found) > 1 else "")) if found else "Or pick from the full list",
                         choices, key=key + "_s", format_func=lambda i: short(i, 100))
@@ -1707,7 +1753,7 @@ def page_about():
     head("ℹ️ About and method", "What this is, where the data comes from, how it works, and what it cannot do.")
     st.markdown(f"""
 ### What is {o.NAME}?
-*(Called **ORACLE** in the earlier rounds of the ideathon; the judges asked us to rename it.)*
+*(Our first version was called **ORACLE**.)*
 
 A computer program that explores India's district health data **by itself**. It picks pairs of health
 numbers, tests whether they move together, checks every result on states it has never seen, and keeps
