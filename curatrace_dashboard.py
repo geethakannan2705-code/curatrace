@@ -607,9 +607,12 @@ def page_explore():
     show = show.assign(strength=show["rho_hold"].abs()).sort_values("strength", ascending=False)
     q = st.text_input("🔎 Search findings", placeholder="Type a word, e.g. anaemia, tobacco, vaccination, Tamil")
     if q.strip():
-        words = q.lower().split()
+        text = q.strip().lower()
+        # understand everyday words too: "diabetes" -> "blood sugar", "toilet" -> "sanitation"
+        groups = [[text, SYNONYMS[text]]] if text in SYNONYMS else \
+                 [[w] + ([SYNONYMS[w]] if w in SYNONYMS else []) for w in text.split()]
         hay = (show["x"] + " " + show["y"] + " " + show["topic_x"] + " " + show["topic_y"]).str.lower()
-        show = show[hay.apply(lambda h: all(w in h for w in words))]
+        show = show[hay.apply(lambda h: all(any(w in h for w in g) for g in groups))]
         st.caption(f"{len(show)} findings mention “{q.strip()}”.")
     if show.empty:
         st.warning("No validated finding matches that search. Try a shorter word, such as 'anaem' or 'child'.")
